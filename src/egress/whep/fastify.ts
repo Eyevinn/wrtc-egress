@@ -31,6 +31,28 @@ type PostRequest = FastifyRequest<{
   Body: {};
 }>;
 
+/**
+ * Origin-relative path of a WHEP session resource, e.g. `/whep/channel/abc/<viewerId>`.
+ *
+ * Used as the `Location` of a created session. A relative reference (RFC 9110 §10.2.2)
+ * is resolved by the client against the request URI, so it stays valid behind a
+ * reverse proxy or ingress, unlike an absolute URL naming the internal host and port.
+ */
+export function getSessionPath(
+  prefix: string,
+  channelId: string,
+  viewerId: string,
+): string {
+  const base = (prefix || "").replace(/\/+$/, "");
+  return (
+    base +
+    "/channel/" +
+    encodeURIComponent(channelId) +
+    "/" +
+    encodeURIComponent(viewerId)
+  );
+}
+
 export default function (fastify: FastifyInstance, opts: any, done) {
   const adapter: WHEPEndpoint = opts.adapter;
 
@@ -102,12 +124,11 @@ export default function (fastify: FastifyInstance, opts: any, done) {
           .code(201)
           .headers({
             "Content-type": "application/sdp",
-            Location:
-              adapter.getBaseUrl() +
-              "/channel/" +
-              channelId +
-              "/" +
+            Location: getSessionPath(
+              fastify.prefix,
+              channelId,
               viewer.getId(),
+            ),
           })
           .send(responseBody);
       } catch (e) {
