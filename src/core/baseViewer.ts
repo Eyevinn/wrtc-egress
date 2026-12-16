@@ -5,6 +5,19 @@ import { SessionDescription } from "sdp-transform";
 import { SfuProtocol, SfuEndpointDescription } from "./sfu/interface";
 import { MediaStreamsInfo } from "./mediaStreamsInfo";
 
+/**
+ * Thrown when a client-sent SDP offer cannot be answered (unparseable, no
+ * audio/video m-line, a sendonly/inactive m-line, or no acceptable m-line).
+ * The WHEP route maps this to 400 Bad Request.
+ */
+export class InvalidOfferError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidOfferError";
+    Object.setPrototypeOf(this, InvalidOfferError.prototype);
+  }
+}
+
 export class BaseViewer extends EventEmitter {
   private resourceId: string;
   private viewerId: string;
@@ -42,6 +55,61 @@ export class BaseViewer extends EventEmitter {
 
   protected error(...args: any[]) {
     console.error(`[Viewer ${this.viewerId}]`, ...args);
+  }
+
+  /**
+   * Convert parsed SDP candidates (sdp-transform format) into the SFU
+   * candidate format used in the endpoint configure request.
+   */
+  protected parseRemoteCandidates(candidates?: any[]): any[] {
+    return !candidates
+      ? []
+      : candidates.flatMap((element) => {
+          return {
+            generation: element.generation ? element.generation : 0,
+            component: element.component,
+            protocol: element.transport.toLowerCase(),
+            port: element.port,
+            ip: element.ip,
+            relPort: element.rport,
+            relAddr: element.raddr,
+            foundation: element.foundation.toString(),
+            priority: parseInt(element.priority.toString(), 10),
+            type: element.type,
+            network: element["network-id"],
+          };
+        });
+  }
+
+  /**
+   * Local (SFU side) ICE and DTLS attributes for an answer m-line.
+   */
+  protected localTransportAttributes(setup: string): any {
+    const transport = this.endpointDescription["bundle-transport"];
+    return {
+      iceUfrag: transport.ice.ufrag,
+      icePwd: transport.ice.pwd,
+      fingerprint: {
+        type: transport.dtls.type,
+        hash: transport.dtls.hash,
+      },
+      setup: setup,
+      candidates: transport.ice.candidates.map((element) => {
+        return {
+          foundation: element.foundation,
+          component: element.component,
+          transport: element.protocol,
+          priority: element.priority,
+          ip: element.ip,
+          port: element.port,
+          type: element.type,
+          raddr: element["rel-addr"],
+          rport: element["rel-port"],
+          generation: element.generation,
+          "network-id": element.network,
+        };
+      }),
+    };
   }
 
   protected createOffer(): SessionDescription {

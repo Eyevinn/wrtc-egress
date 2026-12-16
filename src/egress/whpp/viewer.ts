@@ -28,6 +28,7 @@ export class WhppViewer extends BaseViewer implements Viewer {
         true,
         true,
         true,
+        true,
       );
       let offer = this.createOffer();
 
