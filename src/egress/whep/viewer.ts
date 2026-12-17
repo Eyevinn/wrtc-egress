@@ -59,6 +59,23 @@ function rejectedMedia(offered: any): any {
   };
 }
 
+/**
+ * ICE credentials and DTLS fingerprint of an offered m-line, falling back to
+ * the session level. Undefined if any of them is missing.
+ */
+function offeredTransport(
+  media: any,
+  session: any,
+): { ufrag: string; pwd: string; fingerprint: any } | undefined {
+  const ufrag = media.iceUfrag || session.iceUfrag;
+  const pwd = media.icePwd || session.icePwd;
+  const fingerprint = media.fingerprint || session.fingerprint;
+  if (!ufrag || !pwd || !fingerprint) {
+    return undefined;
+  }
+  return { ufrag, pwd, fingerprint };
+}
+
 function audioAccepted(media: any[]): boolean {
   return media.some((m) => m.type === "audio" && m.port !== 0);
 }
@@ -130,6 +147,7 @@ export class WhepViewer extends BaseViewer implements Viewer {
       const answerMedia: any[] = [];
       let audioAnswered = false;
       let videoAnswered = false;
+      let dataAnswered = false;
       let firstAccepted: any = undefined;
 
       for (const offered of offeredMedia) {
@@ -140,7 +158,8 @@ export class WhepViewer extends BaseViewer implements Viewer {
         } else if (offered.type === "video" && !videoAnswered) {
           videoAnswered = true;
           answered = this.answerVideo(offered, streamId);
-        } else if (offered.type === "application") {
+        } else if (offered.type === "application" && !dataAnswered) {
+          dataAnswered = true;
           answered = this.answerData(offered);
         }
 
@@ -185,13 +204,19 @@ export class WhepViewer extends BaseViewer implements Viewer {
         delete this.endpointDescription.video;
       }
 
+      // The bundle transport is the one of the first accepted m-line
+      const clientTransport = offeredTransport(firstAccepted, parsedOffer);
+      if (!clientTransport) {
+        throw new InvalidOfferError(
+          `m-line ${firstAccepted.mid} is missing ICE credentials or DTLS fingerprint`,
+        );
+      }
       const transport = this.endpointDescription["bundle-transport"];
-      const fingerprint = firstAccepted.fingerprint || parsedOffer.fingerprint;
-      transport.dtls.type = fingerprint.type;
-      transport.dtls.hash = fingerprint.hash;
+      transport.dtls.type = clientTransport.fingerprint.type;
+      transport.dtls.hash = clientTransport.fingerprint.hash;
       transport.dtls.setup = clientSetup;
-      transport.ice.ufrag = firstAccepted.iceUfrag || parsedOffer.iceUfrag;
-      transport.ice.pwd = firstAccepted.icePwd || parsedOffer.icePwd;
+      transport.ice.ufrag = clientTransport.ufrag;
+      transport.ice.pwd = clientTransport.pwd;
       transport.ice.candidates = this.parseRemoteCandidates(
         firstAccepted.candidates,
       );
@@ -262,12 +287,9 @@ export class WhepViewer extends BaseViewer implements Viewer {
         throw new InvalidOfferError("SDP offer m-line without a=mid");
       }
     }
-    const firstMedia = parsedOffer.media[0];
-    if (
-      !(firstMedia.iceUfrag || parsedOffer.iceUfrag) ||
-      !(firstMedia.icePwd || parsedOffer.icePwd) ||
-      !(firstMedia.fingerprint || parsedOffer.fingerprint)
-    ) {
+    // Early check before allocation; the transport of the first accepted
+    // m-line is validated again once it is known.
+    if (!parsedOffer.media.some((m) => offeredTransport(m, parsedOffer))) {
       throw new InvalidOfferError(
         "SDP offer is missing ICE credentials or DTLS fingerprint",
       );

@@ -427,6 +427,83 @@ describe("WhepViewer.generateAnswerResponse", () => {
     ).rejects.toBeInstanceOf(InvalidOfferError);
     expect(sfu.configureEndpoint).not.toHaveBeenCalled();
   });
+
+  test("accepts only the first application m-line", async () => {
+    const sfu = stubSfu();
+    const viewer = makeViewer(sfu);
+    const offer = makeOffer([
+      videoSection("0"),
+      audioSection("1"),
+      applicationSection("2"),
+      applicationSection("3"),
+    ]);
+
+    const answer = parse(await viewer.generateAnswerResponse(offer));
+    expect(answer.media.map((m) => String(m.mid))).toEqual([
+      "0",
+      "1",
+      "2",
+      "3",
+    ]);
+    expect(answer.media[2].port).toEqual(9);
+    const rejected = answer.media[3];
+    expect(rejected.type).toEqual("application");
+    expect(rejected.port).toEqual(0);
+    expect(answer.groups[0].mids).toEqual("0 1 2");
+  });
+
+  test("throws InvalidOfferError when the first accepted m-line lacks a fingerprint", async () => {
+    const sfu = stubSfu();
+    const viewer = makeViewer(sfu);
+    // The first m-line is rejected (no common codec) and is the only one that
+    // carries a fingerprint; the accepted audio m-line has none and there is
+    // none at session level.
+    const vp9Only = videoSection("0")
+      .filter((line) => !line.includes(":96 ") && !line.includes(":97 "))
+      .map((line) => line.replace(" 96 97 98", " 98"));
+    const audioNoFingerprint = audioSection("1").filter(
+      (line) => !line.startsWith("a=fingerprint:"),
+    );
+    const offer = makeOffer([vp9Only, audioNoFingerprint]);
+
+    await expect(viewer.generateAnswerResponse(offer)).rejects.toBeInstanceOf(
+      InvalidOfferError,
+    );
+    expect(sfu.configureEndpoint).not.toHaveBeenCalled();
+  });
+
+  test("takes the transport from the first accepted m-line", async () => {
+    const sfu = stubSfu();
+    const viewer = makeViewer(sfu);
+    // The first m-line is rejected and has no transport of its own; the
+    // accepted audio m-line carries ICE credentials and the fingerprint.
+    const vp9NoTransport = videoSection("0")
+      .filter((line) => !line.includes(":96 ") && !line.includes(":97 "))
+      .filter(
+        (line) =>
+          !line.startsWith("a=fingerprint:") &&
+          !line.startsWith("a=ice-ufrag:") &&
+          !line.startsWith("a=ice-pwd:"),
+      )
+      .map((line) => line.replace(" 96 97 98", " 98"));
+    const audioFingerprint =
+      "sha-256 AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89";
+    const audio = audioSection("1").map((line) =>
+      line.startsWith("a=fingerprint:")
+        ? `a=fingerprint:${audioFingerprint}`
+        : line,
+    );
+
+    const answer = parse(
+      await viewer.generateAnswerResponse(makeOffer([vp9NoTransport, audio])),
+    );
+    expect(answer.media[0].port).toEqual(0);
+    expect(answer.media[1].port).toEqual(9);
+    const transport: any =
+      sfu.configureEndpoint.mock.calls[0][2]["bundle-transport"];
+    expect(transport.dtls.hash).toEqual(audioFingerprint.split(" ")[1]);
+    expect(transport.ice.ufrag).toEqual("clnt");
+  });
 });
 
 describe("WhepViewer server-offer path", () => {
@@ -448,5 +525,69 @@ describe("WhepViewer server-offer path", () => {
     );
     expect(offer.media.map((m) => String(m.mid))).toEqual(["0", "1", "2", "3"]);
     expect(String(offer.media[3].payloads)).toEqual("100 96");
+  });
+
+  test("configures the SFU with the client transport from a browser answer", async () => {
+    const sfu = stubSfu();
+    const viewer = makeViewer(sfu);
+    await viewer.generateOfferResponse();
+
+    const browserAnswer =
+      [
+        ...sessionHeader,
+        "a=group:BUNDLE 0 1",
+        "a=msid-semantic: WMS",
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+        "c=IN IP4 0.0.0.0",
+        "a=rtcp:9 IN IP4 0.0.0.0",
+        "a=candidate:842163049 1 udp 2122260223 198.51.100.7 54321 typ host generation 0 network-id 1",
+        "a=ice-ufrag:brws",
+        "a=ice-pwd:browserpassword0123456789",
+        "a=ice-options:trickle",
+        "a=fingerprint:sha-256 12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0",
+        "a=setup:active",
+        "a=mid:0",
+        "a=recvonly",
+        "a=rtcp-mux",
+        "a=rtpmap:111 opus/48000/2",
+        "m=video 9 UDP/TLS/RTP/SAVPF 100",
+        "c=IN IP4 0.0.0.0",
+        "a=ice-ufrag:brws",
+        "a=ice-pwd:browserpassword0123456789",
+        "a=setup:active",
+        "a=mid:1",
+        "a=recvonly",
+        "a=rtcp-mux",
+        "a=rtpmap:100 VP8/90000",
+      ].join("\r\n") + "\r\n";
+
+    await viewer.handleAnswerRequest(browserAnswer);
+
+    expect(sfu.configureEndpoint).toHaveBeenCalledTimes(1);
+    const [conferenceId, endpointId, configured] =
+      sfu.configureEndpoint.mock.calls[0];
+    expect(conferenceId).toEqual("resource");
+    expect(endpointId).toEqual(viewer.getId());
+    expect(configured.audio.ssrcs).toEqual([]);
+    const transport = configured["bundle-transport"];
+    expect(transport.ice.ufrag).toEqual("brws");
+    expect(transport.ice.pwd).toEqual("browserpassword0123456789");
+    expect(transport.dtls.type).toEqual("sha-256");
+    expect(transport.dtls.hash).toEqual(
+      "12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0:12:34:56:78:9A:BC:DE:F0",
+    );
+    expect(transport.dtls.setup).toEqual("active");
+    expect(transport.ice.candidates).toHaveLength(1);
+    expect(transport.ice.candidates[0]).toEqual({
+      generation: 0,
+      component: 1,
+      protocol: "udp",
+      port: 54321,
+      ip: "198.51.100.7",
+      foundation: "842163049",
+      priority: 2122260223,
+      type: "host",
+      network: 1,
+    });
   });
 });
