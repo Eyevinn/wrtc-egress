@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { WHEPEndpoint } from "../whep";
 import { WhepViewer } from "./viewer";
+import { iceServersToLinkHeaders } from "./iceServerLinks";
 
 type Request = FastifyRequest<{
   Params: {
@@ -119,6 +120,13 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         });
 
         const responseBody = await viewer.generateOfferResponse();
+
+        // RFC 9725 sec. 4.6: one Link header per STUN/TURN server URL, only
+        // in the 201 response (never on OPTIONS / CORS preflight).
+        const links = iceServersToLinkHeaders(adapter.getIceServers());
+        if (links.length > 0) {
+          reply.header("Link", links);
+        }
 
         reply
           .code(201)
