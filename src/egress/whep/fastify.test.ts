@@ -246,4 +246,29 @@ describe("Management API GET /channels", () => {
     expect(body[0].createdAt).toBeDefined();
     expect(body[0].lastActivityAt).toBeDefined();
   });
+
+  test("POST /channel/:channelId round-trips mediaStreams.audio.fmtp", async () => {
+    const logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
+    const dirSpy = jest.spyOn(console, "dir").mockImplementation(() => undefined);
+    const fmtp = "minptime=10;sprop-stereo=1;stereo=1;useinbandfec=1";
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/channel/stereo-channel",
+        payload: {
+          resourceId: "resource-1",
+          mediaStreams: {
+            audio: { ssrcs: [], fmtp },
+            video: { ssrcs: [], ssrcGroups: [] },
+          },
+        },
+      });
+      expect(response.statusCode).toEqual(200);
+      const body = JSON.parse(response.body);
+      expect(body.mediaStreams.audio.fmtp).toEqual(fmtp);
+    } finally {
+      logSpy.mockRestore();
+      dirSpy.mockRestore();
+    }
+  });
 });
