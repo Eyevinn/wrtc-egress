@@ -63,6 +63,36 @@ endpoint.listen();
 
 Access to WHEP endpoint at `/whep/channels`.
 
+## SDP offer layout (WHEP/WHPP)
+
+The library currently answers only with a server-generated offer: the player sends a POST with an empty body, and the server responds with an SDP offer. With WHEP the player then sends its SDP answer with a PATCH to the session resource (WHPP uses PUT). A WHEP POST that carries an SDP offer from the player is rejected with 400.
+
+The m-lines in the generated offer always come in this order:
+
+1. **Feedback video** (`video`, `sendonly`)
+2. **Data channel** (`application`, `UDP/DTLS/SCTP`)
+3. **Audio** m-lines, one per ingested audio stream
+4. **Video** m-lines, one per ingested video media stream
+
+The feedback video m-line carries the SFU's own video SSRC, which the SFU uses internally for RTCP and bandwidth probing. It never carries decodable media. Players should not render a track whose msid stream id equals `feedbackvideomslabel`. The m-line must stay negotiated and cannot be marked inactive, because a server counter-offer MUST NOT use the "inactive" attribute ([draft-ietf-wish-whep §4.2.5](https://datatracker.ietf.org/doc/draft-ietf-wish-whep/)).
+
+The identifiers of this m-line are exported as stable constants:
+
+```javascript
+import {
+  FEEDBACK_VIDEO_STREAM_ID, // "feedbackvideomslabel"
+  FEEDBACK_VIDEO_TRACK_ID,  // "feedbackvideolabel"
+  FEEDBACK_VIDEO_CNAME,     // "feedbackvideocname"
+} from "@eyevinn/wrtc-egress";
+
+peerConnection.ontrack = (ev) => {
+  if (ev.streams[0]?.id === FEEDBACK_VIDEO_STREAM_ID) return; // SFU-internal, nothing to render
+  // ... attach ev.track / ev.streams[0] to a media element
+};
+```
+
+The application (data channel) m-line is allocated in the SFU but is not used by this library or by viewers. Players may ignore it.
+
 ## API
 
 | Resource  | HTTP Method | Description |

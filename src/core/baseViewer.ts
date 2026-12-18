@@ -4,6 +4,11 @@ import { SessionDescription } from "sdp-transform";
 
 import { SfuProtocol, SfuEndpointDescription } from "./sfu/interface";
 import { MediaStreamsInfo } from "./mediaStreamsInfo";
+import {
+  FEEDBACK_VIDEO_STREAM_ID,
+  FEEDBACK_VIDEO_TRACK_ID,
+  FEEDBACK_VIDEO_CNAME
+} from "./feedbackVideo";
 
 export class BaseViewer extends EventEmitter {
   private resourceId: string;
@@ -79,7 +84,7 @@ export class BaseViewer extends EventEmitter {
     this.addSFUMids(offer);
     this.addIngestMids(offer);
 
-    let msidSemanticToken = 'feedbackvideomslabel';
+    let msidSemanticToken = FEEDBACK_VIDEO_STREAM_ID;
     if (this.mediaStreams.audio.ssrcs.length !== 0) {
       msidSemanticToken = `${msidSemanticToken} ${this.mediaStreams.audio.ssrcs[0].mslabel}`;
     } else if (this.mediaStreams.video.ssrcs.length !== 0) {
@@ -280,10 +285,10 @@ export class BaseViewer extends EventEmitter {
       return { value: element.id, uri: element.uri }
     });
     videoDescription.ssrcs = [
-      { id: videoSsrc, attribute: 'cname', value: 'feedbackvideocname' },
-      { id: videoSsrc, attribute: 'label', value: 'feedbackvideolabel' },
-      { id: videoSsrc, attribute: 'mslabel', value: 'feedbackvideomslabel' },
-      { id: videoSsrc, attribute: 'msid', value: 'feedbackvideomslabel feedbackvideolabel' }
+      { id: videoSsrc, attribute: 'cname', value: FEEDBACK_VIDEO_CNAME },
+      { id: videoSsrc, attribute: 'label', value: FEEDBACK_VIDEO_TRACK_ID },
+      { id: videoSsrc, attribute: 'mslabel', value: FEEDBACK_VIDEO_STREAM_ID },
+      { id: videoSsrc, attribute: 'msid', value: `${FEEDBACK_VIDEO_STREAM_ID} ${FEEDBACK_VIDEO_TRACK_ID}` }
     ];
     offer.media.push(videoDescription);
 
