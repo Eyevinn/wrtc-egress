@@ -30,7 +30,13 @@ export class BaseAdapter implements EgressEndpoint {
       logger: { level: "warn" },
     });
     this.server.register(require("fastify-cors"), {
-      exposedHeaders: ["Location", "Accept", "Allow", "Accept-POST"],
+      exposedHeaders: [
+        "Location",
+        "Accept",
+        "Allow",
+        "Accept-POST",
+        "Link",
+      ],
       methods: ["POST", "GET", "OPTIONS", "PATCH", "PUT"],
       preflightContinue: true,
       strictPreflight: false,

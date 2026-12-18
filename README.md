@@ -34,7 +34,7 @@ const endpoint = new WHPPEndpoint({
   prefix: "/whpp",
   sfuAdapter: SfuType.smb,
   sfuOptions: { smbUrl: "http://localhost:8080", apiKey: "secret" },
-  iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+  iceServers: [{ urls: "stun:stun.example.net:19302" }],
 });
 endpoint.listen();
 ```
@@ -56,12 +56,24 @@ const endpoint = new WHEPEndpoint({
   prefix: "/whep",
   sfuAdapter: SfuType.smb,
   sfuOptions: { smbUrl: "http://localhost:8080", apiKey: "secret" },
-  iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+  iceServers: [{ urls: "stun:stun.example.net:19302" }],
 });
 endpoint.listen();
 ```
 
 Access to WHEP endpoint at `/whep/channels`.
+
+The configured `iceServers` are sent to WHEP clients in the `201 Created` response to the
+`POST /whep/channel/:channelId` request, as one `Link` header per server URL (RFC 9725 sec. 4.6):
+
+```
+Link: <stun:stun.example.net:19302>; rel="ice-server"
+Link: <turn:turn.example.net:3478?transport=udp>; rel="ice-server"; username="user"; credential="secret"; credential-type="password"
+```
+
+`username` and `credential` are only included for `turn:`/`turns:` URLs that have both set. The
+`Link` header is exposed through CORS so browser clients can read it. It is not sent on `OPTIONS`
+responses.
 
 ## API
 
