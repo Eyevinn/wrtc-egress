@@ -105,7 +105,8 @@ export class BaseViewer extends EventEmitter {
       mid: this.nextMid.toString(),
       type: type,
       port: 9,
-      protocol: 'RTP/SAVPF',
+      // RFC 9429 §5.1.2/§5.2.1: RTP m-sections over DTLS-SRTP use UDP/TLS/RTP/SAVPF
+      protocol: 'UDP/TLS/RTP/SAVPF',
       payloads: '',
       rtp: [],
       fmtp: [],
@@ -290,11 +291,11 @@ export class BaseViewer extends EventEmitter {
     let dataDescription = this.makeMediaDescription('application');
     dataDescription.protocol = 'UDP/DTLS/SCTP';
     dataDescription.payloads = 'webrtc-datachannel';
-    dataDescription.sctpmap = {
-      sctpmapNumber: 5000,
-      app: 'webrtc-datachannel',
-      maxMessageSize: 262144
-    };
+    // RFC 9429 §5.1.2/§5.2.1 and RFC 8841: UDP/DTLS/SCTP uses a=sctp-port and
+    // a=max-message-size (not the legacy a=sctpmap), and carries no direction attribute
+    dataDescription.sctpPort = 5000;
+    dataDescription.maxMessageSize = 262144;
+    dataDescription.direction = undefined;
     offer.media.push(dataDescription);
   }  
 }
