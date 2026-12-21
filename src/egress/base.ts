@@ -3,6 +3,7 @@ import fastify, { FastifyInstance } from "fastify";
 import api from "../core/api";
 import healthcheck from "../core/healthcheck";
 import { ChannelManager } from "../core/channelManager";
+import { InMemoryChannelStore } from "../core/channelStore";
 import { Viewer } from "../core/interface";
 import { MediaStreamsInfo } from "../core/mediaStreamsInfo";
 
@@ -20,9 +21,11 @@ export class BaseAdapter implements EgressEndpoint {
     this.opts.hostname = this.opts.hostname;
     this.opts.iceServers = this.opts.iceServers || [];
 
-    this.channelManager = new ChannelManager();
-    this.channelManager.startReaper(
-      parseInt(process.env.CHANNEL_IDLE_TTL_MS || "900000"),
+    this.channelManager = new ChannelManager(
+      this.opts.channelStore ||
+        new InMemoryChannelStore({
+          idleTtlMs: parseInt(process.env.CHANNEL_IDLE_TTL_MS || "900000"),
+        }),
     );
 
     this.server = fastify({
@@ -89,36 +92,49 @@ export class BaseAdapter implements EgressEndpoint {
     return this.opts.iceServers;
   }
 
-  getResourceIdForChannel(channelId: string): string | undefined {
-    const channel = this.channelManager.getChannel(channelId);
-    if (channel) {
-      return channel.getResourceId();
-    }
-    return undefined;
+  async getResourceIdForChannel(
+    channelId: string,
+  ): Promise<string | undefined> {
+    const channel = await this.channelManager.getChannel(channelId);
+    return channel?.resourceId;
   }
 
-  getViewerForChannel(channelId: string, viewerId: string): Viewer | undefined {
-    const channel = this.channelManager.getChannel(channelId);
-    if (channel) {
-      return channel.getViewer(viewerId);
-    }
-    return undefined;
+  async getViewerForChannel(
+    channelId: string,
+    viewerId: string,
+  ): Promise<Viewer | undefined> {
+    return this.channelManager.getViewer(channelId, viewerId);
   }
 
-  getMediaStreamsForChannel(channelId: string): MediaStreamsInfo {
-    const channel = this.channelManager.getChannel(channelId);
+  async getMediaStreamsForChannel(
+    channelId: string,
+  ): Promise<MediaStreamsInfo> {
+    const channel = await this.channelManager.getChannel(channelId);
     if (!channel) {
       throw new Error("Channel not found");
     }
-
-    return channel.getMediaStreams();
+    return channel.mediaStreams;
   }
 
-  getChannelList(): string[] {
+  async addViewerToChannel(channelId: string, viewer: Viewer): Promise<void> {
+    const added = await this.channelManager.addViewer(channelId, viewer);
+    if (!added) {
+      this.error(`Channel ${channelId} not found`);
+    }
+  }
+
+  async removeViewerFromChannel(
+    channelId: string,
+    viewer: Viewer,
+  ): Promise<void> {
+    this.channelManager.removeViewer(channelId, viewer);
+  }
+
+  async getChannelList(): Promise<string[]> {
     return this.channelManager.getChannelIds();
   }
 
-  touchChannel(channelId: string): void {
-    this.channelManager.getChannel(channelId)?.touch();
+  async touchChannel(channelId: string): Promise<void> {
+    await this.channelManager.touchChannel(channelId);
   }
 }

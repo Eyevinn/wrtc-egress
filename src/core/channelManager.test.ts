@@ -1,4 +1,6 @@
 import { ChannelManager } from "./channelManager";
+import { ChannelMeta, ChannelStore, InMemoryChannelStore } from "./channelStore";
+import { Viewer } from "./interface";
 import { MediaStreamsInfo } from "./mediaStreamsInfo";
 
 const mockMediaStreams: MediaStreamsInfo = {
@@ -6,33 +8,137 @@ const mockMediaStreams: MediaStreamsInfo = {
   video: { ssrcs: [], ssrcGroups: [] },
 };
 
+const mockViewer = (id: string): Viewer & { destroy: jest.Mock } =>
+  ({
+    getId: () => id,
+    getResourceId: () => "res",
+    getSfuProtocol: () => undefined,
+    generateOfferResponse: async () => undefined,
+    handleAnswerRequest: async () => undefined,
+    handleIceCandidateRequest: async () => undefined,
+    supportIceTrickle: () => false,
+    destroy: jest.fn(),
+  }) as any;
+
 describe("ChannelManager", () => {
   let manager: ChannelManager;
+  let logSpy: jest.SpyInstance;
 
   beforeEach(() => {
+    logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
     manager = new ChannelManager();
   });
 
+  afterEach(async () => {
+    await manager.close();
+    logSpy.mockRestore();
+  });
+
   describe("getAllChannels()", () => {
-    it("returns an empty array when no channels exist", () => {
-      expect(manager.getAllChannels()).toEqual([]);
+    it("returns an empty array when no channels exist", async () => {
+      expect(await manager.getAllChannels()).toEqual([]);
     });
 
-    it("returns all created channels", () => {
-      manager.createChannel("ch1", "res1", mockMediaStreams);
-      manager.createChannel("ch2", "res2", mockMediaStreams);
-      const channels = manager.getAllChannels();
+    it("returns all created channels", async () => {
+      await manager.createChannel("ch1", "res1", mockMediaStreams);
+      await manager.createChannel("ch2", "res2", mockMediaStreams);
+      const channels = await manager.getAllChannels();
       expect(channels).toHaveLength(2);
-      expect(channels.map((c) => c.getId()).sort()).toEqual(["ch1", "ch2"]);
+      expect(channels.map((c) => c.channelId).sort()).toEqual(["ch1", "ch2"]);
+      expect((await manager.getChannelIds()).sort()).toEqual(["ch1", "ch2"]);
     });
   });
 
-  describe("startReaper()", () => {
+  describe("createChannel()", () => {
+    it("rejects when the channel already exists", async () => {
+      await manager.createChannel("ch1", "res1", mockMediaStreams);
+      await expect(
+        manager.createChannel("ch1", "res2", mockMediaStreams),
+      ).rejects.toThrow("Channel with Id ch1 already exists");
+      expect((await manager.getChannel("ch1"))?.resourceId).toEqual("res1");
+    });
+  });
+
+  describe("metadata and local viewers", () => {
+    it("stores only serializable metadata in the store", async () => {
+      const store = new InMemoryChannelStore();
+      manager = new ChannelManager(store);
+      await manager.createChannel("ch1", "res1", mockMediaStreams);
+      await manager.addViewer("ch1", mockViewer("v1"));
+
+      const stored = await store.get("ch1");
+      expect(Object.keys(stored).sort()).toEqual(
+        [
+          "channelId",
+          "createdAt",
+          "lastActivityAt",
+          "mediaStreams",
+          "resourceId",
+        ].sort(),
+      );
+      expect(JSON.parse(JSON.stringify(stored))).toEqual(stored);
+    });
+
+    it("keeps viewers in a local map, separate per channel", async () => {
+      await manager.createChannel("ch1", "res1", mockMediaStreams);
+      await manager.createChannel("ch2", "res2", mockMediaStreams);
+      const v1 = mockViewer("v1");
+      const v2 = mockViewer("v2");
+      expect(await manager.addViewer("ch1", v1)).toBe(true);
+      expect(await manager.addViewer("ch2", v2)).toBe(true);
+
+      expect(await manager.getViewer("ch1", "v1")).toBe(v1);
+      expect(await manager.getViewer("ch1", "v2")).toBeUndefined();
+      expect(manager.getLocalViewers("ch2")).toEqual([v2]);
+
+      expect(manager.removeViewer("ch1", v1)).toBe(true);
+      expect(await manager.getViewer("ch1", "v1")).toBeUndefined();
+      expect(v1.destroy).not.toHaveBeenCalled();
+    });
+
+    it("does not add a viewer to an unknown channel", async () => {
+      expect(await manager.addViewer("missing", mockViewer("v1"))).toBe(false);
+      expect(manager.getLocalViewers("missing")).toEqual([]);
+    });
+
+    it("destroys local viewers when the channel is removed", async () => {
+      await manager.createChannel("ch1", "res1", mockMediaStreams);
+      const v1 = mockViewer("v1");
+      await manager.addViewer("ch1", v1);
+
+      await manager.removeChannel("ch1");
+
+      expect(v1.destroy).toHaveBeenCalledTimes(1);
+      expect(await manager.getChannel("ch1")).toBeUndefined();
+      expect(manager.getLocalViewers("ch1")).toEqual([]);
+    });
+
+    it("destroys local viewers when the store loses the channel without notifying", async () => {
+      // A store without onExpired, e.g. a shared backend with native key expiry
+      const backing = new InMemoryChannelStore();
+      const store: ChannelStore = {
+        create: (m: ChannelMeta) => backing.create(m),
+        get: (id) => backing.get(id),
+        touch: (id) => backing.touch(id),
+        delete: (id) => backing.delete(id),
+        list: () => backing.list(),
+      };
+      manager = new ChannelManager(store);
+      await manager.createChannel("ch1", "res1", mockMediaStreams);
+      const v1 = mockViewer("v1");
+      await manager.addViewer("ch1", v1);
+
+      await backing.delete("ch1");
+
+      expect(await manager.getViewer("ch1", "v1")).toBeUndefined();
+      expect(v1.destroy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("idle reaping", () => {
     beforeEach(() => {
       jest.useFakeTimers();
-      // Anchor the fake clock so Date.now() / new Date() both return fake time.
-      // Without this, new Date() inside Channel's constructor still uses the real
-      // wall-clock, so the reaper sees ~0ms elapsed even after advanceTimersByTime.
+      // Anchor the fake clock so Date.now() returns fake time.
       jest.setSystemTime(new Date());
     });
 
@@ -40,35 +146,38 @@ describe("ChannelManager", () => {
       jest.useRealTimers();
     });
 
-    it("removes a channel whose lastActivityAt exceeds the TTL", () => {
+    it("removes a channel whose lastActivityAt exceeds the TTL and destroys its viewers", async () => {
       const ttlMs = 5000;
-      manager.createChannel("stale", "res1", mockMediaStreams);
-      manager.startReaper(ttlMs);
+      manager = new ChannelManager(
+        new InMemoryChannelStore({ idleTtlMs: ttlMs }),
+      );
+      await manager.createChannel("stale", "res1", mockMediaStreams);
+      const v1 = mockViewer("v1");
+      await manager.addViewer("stale", v1);
 
-      // Advance time past two interval ticks so the reaper fires when age > ttlMs.
-      // The interval period equals ttlMs, so the first tick fires at exactly ttlMs
-      // (age === ttlMs, not strictly greater), and the second tick fires at 2*ttlMs
-      // (age > ttlMs). We advance by 2*ttlMs + 1 to ensure the second tick fires.
+      // The sweep interval equals ttlMs: the first tick sees age === ttlMs
+      // (not strictly greater), the second tick at 2 * ttlMs reaps it.
       jest.advanceTimersByTime(ttlMs * 2 + 1);
 
-      expect(manager.getChannel("stale")).toBeUndefined();
-      expect(manager.getAllChannels()).toHaveLength(0);
+      expect(v1.destroy).toHaveBeenCalledTimes(1);
+      expect(manager.getLocalViewers("stale")).toEqual([]);
+      expect(await manager.getChannel("stale")).toBeUndefined();
+      expect(await manager.getAllChannels()).toHaveLength(0);
     });
 
-    it("does NOT remove a channel that was touched recently", () => {
+    it("does NOT remove a channel that was touched recently", async () => {
       const ttlMs = 5000;
-      const ch = manager.createChannel("active", "res1", mockMediaStreams);
-      manager.startReaper(ttlMs);
+      manager = new ChannelManager(
+        new InMemoryChannelStore({ idleTtlMs: ttlMs }),
+      );
+      await manager.createChannel("active", "res1", mockMediaStreams);
 
-      // Advance time partially, then touch to reset idle timer
       jest.advanceTimersByTime(ttlMs - 1000);
-      ch.touch();
-
-      // Advance past the original TTL — the touch should have reset the timer
+      await manager.touchChannel("active");
       jest.advanceTimersByTime(ttlMs - 1000);
 
-      expect(manager.getChannel("active")).toBeDefined();
-      expect(manager.getAllChannels()).toHaveLength(1);
+      expect(await manager.getChannel("active")).toBeDefined();
+      expect(await manager.getAllChannels()).toHaveLength(1);
     });
   });
 });
