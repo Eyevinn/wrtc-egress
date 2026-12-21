@@ -63,6 +63,7 @@ describe("WHEP session Location", () => {
         channelId === "abc" && viewerId === "viewer-uuid" ? viewer : undefined,
       ),
       touchChannel: jest.fn(),
+      getIceServers: () => [],
     };
     app = fastify({ ignoreTrailingSlash: true });
     app.register(api, { prefix: "/whep", adapter });
@@ -109,6 +110,75 @@ describe("WHEP session Location", () => {
     expect(response.statusCode).toEqual(204);
     expect(viewer.handleAnswerRequest).toHaveBeenCalledWith("answer-sdp");
     expect(adapter.touchChannel).toHaveBeenCalledWith("abc");
+  });
+});
+
+describe("WHEP ICE server Link headers", () => {
+  let app;
+  let iceServers;
+
+  beforeEach(() => {
+    const viewer = {
+      on: jest.fn(),
+      getId: () => "viewer-uuid",
+      generateOfferResponse: jest.fn().mockResolvedValue("v=0\r\n"),
+    };
+    iceServers = [];
+    const adapter = {
+      getResourceIdForChannel: () => "resource-1",
+      getMediaStreamsForChannel: () => ({}),
+      createViewer: jest.fn(() => viewer),
+      addViewerToChannel: jest.fn(),
+      removeViewerFromChannel: jest.fn(),
+      getIceServers: () => iceServers,
+    };
+    app = fastify({ ignoreTrailingSlash: true });
+    app.register(api, { prefix: "/whep", adapter });
+  });
+
+  afterEach(() => {
+    app.close();
+  });
+
+  const post = () =>
+    app.inject({
+      method: "POST",
+      url: "/whep/channel/abc",
+      headers: { "content-type": "application/sdp" },
+      payload: "",
+    });
+
+  test("201 response carries one Link per configured ICE server URL", async () => {
+    iceServers.push(
+      { urls: "stun:stun.example.net" },
+      {
+        urls: "turn:turn.example.net?transport=udp",
+        username: "user",
+        credential: "pw",
+      },
+    );
+    const response = await post();
+    expect(response.statusCode).toEqual(201);
+    expect(response.headers["link"]).toEqual([
+      '<stun:stun.example.net>; rel="ice-server"',
+      '<turn:turn.example.net?transport=udp>; rel="ice-server"; username="user"; credential="pw"; credential-type="password"',
+    ]);
+  });
+
+  test("no Link header when no ICE servers are configured", async () => {
+    const response = await post();
+    expect(response.statusCode).toEqual(201);
+    expect(response.headers["link"]).toBeUndefined();
+  });
+
+  test("OPTIONS does not carry Link headers", async () => {
+    iceServers.push({ urls: "stun:stun.example.net" });
+    const response = await app.inject({
+      method: "OPTIONS",
+      url: "/whep/channel/abc",
+    });
+    expect(response.statusCode).toEqual(204);
+    expect(response.headers["link"]).toBeUndefined();
   });
 });
 
@@ -175,5 +245,30 @@ describe("Management API GET /channels", () => {
     expect(body[0].status).toEqual("active");
     expect(body[0].createdAt).toBeDefined();
     expect(body[0].lastActivityAt).toBeDefined();
+  });
+
+  test("POST /channel/:channelId round-trips mediaStreams.audio.fmtp", async () => {
+    const logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
+    const dirSpy = jest.spyOn(console, "dir").mockImplementation(() => undefined);
+    const fmtp = "minptime=10;sprop-stereo=1;stereo=1;useinbandfec=1";
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/channel/stereo-channel",
+        payload: {
+          resourceId: "resource-1",
+          mediaStreams: {
+            audio: { ssrcs: [], fmtp },
+            video: { ssrcs: [], ssrcGroups: [] },
+          },
+        },
+      });
+      expect(response.statusCode).toEqual(200);
+      const body = JSON.parse(response.body);
+      expect(body.mediaStreams.audio.fmtp).toEqual(fmtp);
+    } finally {
+      logSpy.mockRestore();
+      dirSpy.mockRestore();
+    }
   });
 });

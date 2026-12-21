@@ -1,6 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { EventEmitter } from "events";
-import { SessionDescription } from "sdp-transform";
+import { SessionDescription, parseParams } from "sdp-transform";
 
 import { SfuProtocol, SfuEndpointDescription } from "./sfu/interface";
 import { MediaStreamsInfo } from "./mediaStreamsInfo";
@@ -110,7 +110,8 @@ export class BaseViewer extends EventEmitter {
       mid: this.nextMid.toString(),
       type: type,
       port: 9,
-      protocol: 'RTP/SAVPF',
+      // RFC 9429 §5.1.2/§5.2.1: RTP m-sections over DTLS-SRTP use UDP/TLS/RTP/SAVPF
+      protocol: 'UDP/TLS/RTP/SAVPF',
       payloads: '',
       rtp: [],
       fmtp: [],
@@ -159,6 +160,30 @@ export class BaseViewer extends EventEmitter {
     return result;
   }
 
+  /**
+   * Audio fmtp parameters for the viewer offer: the SFU's payload type
+   * parameters, with the publisher's Opus `stereo` and `sprop-stereo`
+   * (RFC 7587 section 7.1, values 0 or 1 only) laid over them. The merge is
+   * done on a copy: the SFU's parameters object is sent back in
+   * configureEndpoint and must not be mutated.
+   */
+  private getAudioFmtpParameters(audioPayloadType: { name: string, parameters?: any }): { [key: string]: any } {
+    const publisherFmtp = this.mediaStreams.audio.fmtp;
+    if (!publisherFmtp || audioPayloadType.name.toLowerCase() !== 'opus') {
+      return audioPayloadType.parameters;
+    }
+
+    const publisherParameters = parseParams(publisherFmtp);
+    const merged = { ...audioPayloadType.parameters };
+    for (const name of ['stereo', 'sprop-stereo']) {
+      const value = publisherParameters[name];
+      if (value !== undefined && (String(value) === '0' || String(value) === '1')) {
+        merged[name] = Number(value);
+      }
+    }
+    return merged;
+  }
+
   protected addIngestMids(offer: SessionDescription) {    
     const audio = this.endpointDescription.audio;
     const audioPayloadType = audio["payload-type"];
@@ -173,12 +198,13 @@ export class BaseViewer extends EventEmitter {
         encoding: audioPayloadType.channels
       }];
 
-      const parameters = Object.keys(audioPayloadType.parameters);
+      const audioParameters = this.getAudioFmtpParameters(audioPayloadType);
+      const parameters = Object.keys(audioParameters);
       if (parameters.length !== 0) {
         audioDescription.fmtp = [{
           payload: audioPayloadType.id,
           config: parameters
-            .map(element => `${element}=${audioPayloadType.parameters[element]}`)
+            .map(element => `${element}=${audioParameters[element]}`)
             .join(';')
         }];
       }
@@ -295,11 +321,11 @@ export class BaseViewer extends EventEmitter {
     let dataDescription = this.makeMediaDescription('application');
     dataDescription.protocol = 'UDP/DTLS/SCTP';
     dataDescription.payloads = 'webrtc-datachannel';
-    dataDescription.sctpmap = {
-      sctpmapNumber: 5000,
-      app: 'webrtc-datachannel',
-      maxMessageSize: 262144
-    };
+    // RFC 9429 §5.1.2/§5.2.1 and RFC 8841: UDP/DTLS/SCTP uses a=sctp-port and
+    // a=max-message-size (not the legacy a=sctpmap), and carries no direction attribute
+    dataDescription.sctpPort = 5000;
+    dataDescription.maxMessageSize = 262144;
+    dataDescription.direction = undefined;
     offer.media.push(dataDescription);
   }  
 }

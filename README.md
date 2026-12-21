@@ -1,6 +1,6 @@
 # Standardized WebRTC Egress Endpoint Library
 
-[![Badge OSC](https://img.shields.io/badge/Evaluate-24243B?style=for-the-badge&logo=data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9InVybCgjcGFpbnQwX2xpbmVhcl8yODIxXzMxNjcyKSIvPgo8Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI3IiBzdHJva2U9ImJsYWNrIiBzdHJva2Utd2lkdGg9IjIiLz4KPGRlZnM%2BCjxsaW5lYXJHcmFkaWVudCBpZD0icGFpbnQwX2xpbmVhcl8yODIxXzMxNjcyIiB4MT0iMTIiIHkxPSIwIiB4Mj0iMTIiIHkyPSIyNCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSIjQzE4M0ZGIi8%2BCjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzREQzlGRiIvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM%2BCjwvc3ZnPgo%3D)](https://app.osaas.io/browse/eyevinn-wrtc-egress?create=1&utm_source=github&utm_medium=readme&utm_campaign=wrtc-egress)
+[![Badge OSC](https://img.shields.io/badge/Evaluate-24243B?style=for-the-badge&logo=data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjQiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iMTIiIGZpbGw9InVybCgjcGFpbnQwX2xpbmVhcl8yODIxXzMxNjcyKSIvPgo8Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI3IiBzdHJva2U9ImJsYWNrIiBzdHJva2Utd2lkdGg9IjIiLz4KPGRlZnM%2BCjxsaW5lYXJHcmFkaWVudCBpZD0icGFpbnQwX2xpbmVhcl8yODIxXzMxNjcyIiB4MT0iMTIiIHkxPSIwIiB4Mj0iMTIiIHkyPSIyNCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgo8c3RvcCBzdG9wLWNvbG9yPSIjQzE4M0ZGIi8%2BCjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzREQzlGRiIvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM%2BCjwvc3ZnPgo%3D)](https://www.liivo.ai/service/eyevinn-wrtc-egress.html?utm_source=github&utm_medium=readme&utm_campaign=wrtc-egress)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT) [![Slack](http://slack.streamingtech.se/badge.svg)](http://slack.streamingtech.se)
 
@@ -34,7 +34,7 @@ const endpoint = new WHPPEndpoint({
   prefix: "/whpp",
   sfuAdapter: SfuType.smb,
   sfuOptions: { smbUrl: "http://localhost:8080", apiKey: "secret" },
-  iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+  iceServers: [{ urls: "stun:stun.example.net:19302" }],
 });
 endpoint.listen();
 ```
@@ -56,12 +56,24 @@ const endpoint = new WHEPEndpoint({
   prefix: "/whep",
   sfuAdapter: SfuType.smb,
   sfuOptions: { smbUrl: "http://localhost:8080", apiKey: "secret" },
-  iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+  iceServers: [{ urls: "stun:stun.example.net:19302" }],
 });
 endpoint.listen();
 ```
 
 Access to WHEP endpoint at `/whep/channels`.
+
+The configured `iceServers` are sent to WHEP clients in the `201 Created` response to the
+`POST /whep/channel/:channelId` request, as one `Link` header per server URL (RFC 9725 sec. 4.6):
+
+```
+Link: <stun:stun.example.net:19302>; rel="ice-server"
+Link: <turn:turn.example.net:3478?transport=udp>; rel="ice-server"; username="user"; credential="secret"; credential-type="password"
+```
+
+`username` and `credential` are only included for `turn:`/`turns:` URLs that have both set. The
+`Link` header is exposed through CORS so browser clients can read it. It is not sent on `OPTIONS`
+responses.
 
 ## SDP offer layout (WHEP/WHPP)
 
@@ -69,10 +81,10 @@ The library currently answers only with a server-generated offer: the player sen
 
 The m-lines in the generated offer always come in this order:
 
-1. **Feedback video** (`video`, `sendonly`)
+1. **Feedback video** (`video`, `UDP/TLS/RTP/SAVPF`, `sendonly`)
 2. **Data channel** (`application`, `UDP/DTLS/SCTP`)
-3. **Audio** m-lines, one per ingested audio stream
-4. **Video** m-lines, one per ingested video media stream
+3. **Audio** m-lines (`UDP/TLS/RTP/SAVPF`), one per ingested audio SSRC
+4. **Video** m-lines (`UDP/TLS/RTP/SAVPF`), one per ingested video media stream (msid stream id)
 
 The feedback video m-line carries the SFU's own video SSRC, which the SFU uses internally for RTCP and bandwidth probing. It never carries decodable media. Players should not render a track whose msid stream id equals `feedbackvideomslabel`. The m-line must stay negotiated and cannot be marked inactive, because a server counter-offer MUST NOT use the "inactive" attribute ([draft-ietf-wish-whep §4.2.5](https://datatracker.ietf.org/doc/draft-ietf-wish-whep/)).
 

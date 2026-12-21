@@ -13,6 +13,12 @@ export interface MediaStreamsInfoSsrcGroup {
 export interface MediaStreamsInfo {
   audio: {
     ssrcs: MediaStreamsInfoSsrc[];
+    /**
+     * Raw fmtp config string of the publisher's Opus payload type, e.g.
+     * `minptime=10;sprop-stereo=1;stereo=1;useinbandfec=1`. Only `stereo` and
+     * `sprop-stereo` are carried into the viewer offer (RFC 7587 section 7.1).
+     */
+    fmtp?: string;
   },
   video: {
     ssrcs: MediaStreamsInfoSsrc[];
@@ -40,7 +46,8 @@ export const MediaStreamsSchema = {
     audio: { 
       type: "object",
       properties: {
-        ssrcs: { type: "array", items: { type: "object", properties: MediaStreamsInfoSsrcSchema } }
+        ssrcs: { type: "array", items: { type: "object", properties: MediaStreamsInfoSsrcSchema } },
+        fmtp: { type: "string" }
       } 
     },
     video: {
