@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "events";
 import { SessionDescription, parseParams } from "sdp-transform";
 
@@ -23,7 +23,7 @@ export class BaseViewer extends EventEmitter {
   constructor(channelId: string, resourceId: string, sfuProtocol: SfuProtocol, mediaStreams: MediaStreamsInfo) {
     super();
     this.resourceId = resourceId;
-    this.viewerId = uuidv4();
+    this.viewerId = randomUUID();
     this.sfuProtocol = sfuProtocol;
     this.mediaStreams = mediaStreams;
     this.log(`Create, channelId ${channelId}, sfuResourceId ${resourceId}`);
