@@ -113,6 +113,60 @@ The application (data channel) m-line is allocated in the SFU but is not used by
 | `/api/channel/:channelId` | POST | Create a new channel |
 | `/api/channel/:channelId` | DELETE | Delete a channel |
 
+## Running multiple instances
+
+Several egress instances can serve the same channels behind a load balancer, but two things
+have to be in place.
+
+**Channel metadata.** Each instance keeps its channels in its own in-memory channel store, and
+channels are created through the management API (`POST /api/channel/:channelId`) of one
+instance. Today every instance therefore has to be given the channel itself, for example by
+having the ingest side register the channel with each instance. A shared channel store is
+tracked in #47 and is not part of this release.
+
+**Viewer sessions stay on the instance that created them.** A viewer (a WHEP session or a WHPP
+viewer resource) is a live object in the process that answered the `POST`. The SFU endpoint and
+the m-line allocation it holds cannot be moved to another instance. Every later request on the
+viewer resource URL (WHEP `PATCH`/`DELETE`, WHPP `PUT`/`PATCH`) must reach that same instance.
+
+To make that routable, give each instance its own id with the `instanceId` option (the bundled
+server reads it from the `INSTANCE_ID` environment variable):
+
+```javascript
+const endpoint = new WHEPEndpoint({
+  // ...
+  prefix: "/whep",
+  instanceId: "edge-1",
+});
+```
+
+The id is then put into the viewer resource URL returned in `Location`:
+
+| Configuration | Viewer resource path |
+| ------------- | -------------------- |
+| no `instanceId` (default, single instance) | `/whep/channel/:channelId/:viewerId` |
+| `instanceId: "edge-1"` | `/whep/channel/:channelId/edge-1/:viewerId` |
+
+WHPP uses the same shapes under its own prefix. Configure the load balancer to send requests
+whose path has the instance id segment (the second-to-last segment of a viewer resource path) to
+the instance with that id, and to send `POST /whep/channel/:channelId` to any instance. Without
+a configured id the instance still has a random id generated at startup, used only in log lines,
+and the paths keep the single-instance shape, so existing clients are not affected. Both path
+shapes are always accepted.
+
+A request on a viewer resource that this instance does not hold, either because the path names
+another instance or because the viewer is unknown here, gets `404 Not Found` and one structured
+log line:
+
+```json
+{"event":"viewer_not_local","method":"PATCH","channelId":"abc","viewerId":"<viewerId>","instanceId":"edge-1","requestedInstanceId":"edge-2","reason":"other_instance"}
+```
+
+`instanceId` is the id of the instance that received the request, `requestedInstanceId` the id
+from the path (absent for the single-instance shape), and `reason` is `other_instance` or
+`unknown_viewer`. Repeated `other_instance` lines mean the load balancer is not routing on the
+instance id segment.
+
 ## Local Development
 
 To develop locally a `docker-compose` config exists that spins up a WHIP-endpoint and origin + egress SFU.

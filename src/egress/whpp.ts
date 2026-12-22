@@ -13,7 +13,11 @@ export class WHPPEndpoint extends BaseAdapter {
   constructor(opts: EgressEndpointOptions ) {
     super(opts);
 
-    this.server.register(api, { prefix: this.opts.prefix, adapter: this });
+    this.server.register(api, {
+      prefix: this.opts.prefix,
+      adapter: this,
+      routing: this.viewerRouting,
+    });
     this.sfuProtocol = SfuProtocolFactory(this.opts.sfuAdapter, this.opts.sfuOptions);
   }
 
