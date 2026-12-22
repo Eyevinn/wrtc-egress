@@ -1,72 +1,141 @@
-import { Channel } from "./channel";
+import { ChannelMeta, ChannelStore, InMemoryChannelStore } from "./channelStore";
+import { Viewer } from "./interface";
 import { MediaStreamsInfo } from "./mediaStreamsInfo";
 
+/**
+ * Keeps serializable channel metadata in a ChannelStore and the live viewers
+ * of this instance in a local map. Local viewers of a channel are destroyed
+ * when the channel is deleted or expired by the store.
+ */
 export class ChannelManager {
-  private channels: Map<string, Channel>;
+  private store: ChannelStore;
+  private viewers: Map<string, Map<string, Viewer>> = new Map();
 
-  constructor() {
-    this.channels = new Map();
+  constructor(store?: ChannelStore) {
+    this.store = store || new InMemoryChannelStore();
+    if (this.store.onExpired) {
+      this.store.onExpired((channelId) => this.destroyLocalViewers(channelId));
+    }
   }
 
-  createChannel(
+  getStore(): ChannelStore {
+    return this.store;
+  }
+
+  async createChannel(
     channelId: string,
     resourceId: string,
     mediaStreams: MediaStreamsInfo,
-  ): Channel {
-    // Check if channel with channelId already exists
-    if (this.channels.get(channelId)) {
+  ): Promise<ChannelMeta> {
+    const now = Date.now();
+    const meta: ChannelMeta = {
+      channelId,
+      resourceId,
+      mediaStreams,
+      createdAt: now,
+      lastActivityAt: now,
+    };
+    const created = await this.store.create(meta);
+    if (!created) {
       throw new Error(`Channel with Id ${channelId} already exists`);
     }
-
-    const channel = new Channel(channelId, resourceId, mediaStreams);
-    this.channels.set(channelId, channel);
-    return channel;
+    return meta;
   }
 
-  getChannel(channelId: string): Channel | undefined {
-    const channel = this.channels.get(channelId);
-    return channel;
-  }
-
-  getChannelIds(): string[] {
-    const channelIds = [];
-    for (const k of this.channels.keys()) {
-      channelIds.push(k);
+  async getChannel(channelId: string): Promise<ChannelMeta | undefined> {
+    const meta = await this.store.get(channelId);
+    if (!meta) {
+      // The store may have expired the channel without notifying us
+      this.destroyLocalViewers(channelId);
     }
-    return channelIds;
+    return meta;
   }
 
-  getAllChannels(): Channel[] {
-    return Array.from(this.channels.values());
+  async getChannelIds(): Promise<string[]> {
+    return (await this.store.list()).map((meta) => meta.channelId);
   }
 
-  startReaper(ttlMs: number): void {
-    setInterval(
-      () => {
-        const now = Date.now();
-        for (const [id, ch] of this.channels.entries()) {
-          const age = now - ch.getLastActivityAt().getTime();
-          if (age > ttlMs) {
-            console.log(
-              JSON.stringify({
-                event: "channel_reaped",
-                channelId: id,
-                ageMs: age,
-              }),
-            );
-            this.removeChannel(id);
-          }
-        }
-      },
-      Math.min(ttlMs, 60_000),
+  async getAllChannels(): Promise<ChannelMeta[]> {
+    return this.store.list();
+  }
+
+  async touchChannel(channelId: string): Promise<void> {
+    await this.store.touch(channelId);
+  }
+
+  async removeChannel(channelId: string): Promise<void> {
+    await this.store.delete(channelId);
+    this.destroyLocalViewers(channelId);
+  }
+
+  /**
+   * Adds a viewer to the local viewer map of a channel. Resolves to false if
+   * the channel does not exist.
+   */
+  async addViewer(channelId: string, viewer: Viewer): Promise<boolean> {
+    const meta = await this.getChannel(channelId);
+    if (!meta) {
+      return false;
+    }
+    let channelViewers = this.viewers.get(channelId);
+    if (!channelViewers) {
+      channelViewers = new Map();
+      this.viewers.set(channelId, channelViewers);
+    }
+    channelViewers.set(viewer.getId(), viewer);
+    console.log(
+      `[${channelId}]`,
+      `Add viewer ${viewer.getId()} to ${channelId}, size ${channelViewers.size}`,
     );
+    return true;
   }
 
-  removeChannel(channelId: string) {
-    const channel = this.channels.get(channelId);
-    if (channel) {
-      channel.destroy();
+  removeViewer(channelId: string, viewer: Viewer): boolean {
+    const channelViewers = this.viewers.get(channelId);
+    if (!channelViewers) {
+      return false;
     }
-    this.channels.delete(channelId);
+    const removed = channelViewers.delete(viewer.getId());
+    if (channelViewers.size === 0) {
+      this.viewers.delete(channelId);
+    }
+    return removed;
+  }
+
+  async getViewer(
+    channelId: string,
+    viewerId: string,
+  ): Promise<Viewer | undefined> {
+    const meta = await this.getChannel(channelId);
+    if (!meta) {
+      return undefined;
+    }
+    return this.viewers.get(channelId)?.get(viewerId);
+  }
+
+  /** Viewers of a channel that are connected to this instance. */
+  getLocalViewers(channelId: string): Viewer[] {
+    return Array.from(this.viewers.get(channelId)?.values() || []);
+  }
+
+  async close(): Promise<void> {
+    if (this.store.close) {
+      await this.store.close();
+    }
+  }
+
+  private destroyLocalViewers(channelId: string): void {
+    const channelViewers = this.viewers.get(channelId);
+    if (!channelViewers) {
+      return;
+    }
+    this.viewers.delete(channelId);
+    for (const viewer of channelViewers.values()) {
+      try {
+        viewer.destroy();
+      } catch (e) {
+        console.error(e);
+      }
+    }
   }
 }
