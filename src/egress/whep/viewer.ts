@@ -86,7 +86,19 @@ export class WhepViewer extends BaseViewer implements Viewer {
     }
   }
 
-  destroy() {}
+  private destroyed = false;
+
+  destroy() {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    // The SFU protocol interface (SfuProtocol) has no call to release an
+    // allocated endpoint, so the SFU-side endpoint is not freed here; it is
+    // left to the SFU's own idle/ICE-consent expiry. Add the release call here
+    // once the interface provides one.
+    this.emit("disconnect");
+  }
 
   supportIceTrickle(): boolean {
     return false;

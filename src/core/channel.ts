@@ -77,5 +77,16 @@ export class Channel {
     return this.mediaStreams;
   }
 
-  destroy() {}
+  destroy() {
+    // Iterate over a snapshot: a viewer's destroy() may emit "disconnect",
+    // whose handler removes it from this.viewers.
+    for (const viewer of this.getViewers()) {
+      try {
+        viewer.destroy();
+      } catch (e) {
+        this.log(`Failed to destroy viewer ${viewer.getId()}`, e);
+      }
+    }
+    this.viewers.clear();
+  }
 }
