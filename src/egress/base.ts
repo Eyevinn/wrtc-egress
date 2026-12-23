@@ -4,6 +4,7 @@ import api from "../core/api";
 import healthcheck from "../core/healthcheck";
 import { ChannelManager } from "../core/channelManager";
 import { InMemoryChannelStore } from "../core/channelStore";
+import { sharedChannelStoreFromEnv } from "../core/store/sharedChannelStore";
 import { Viewer } from "../core/interface";
 import { MediaStreamsInfo } from "../core/mediaStreamsInfo";
 
@@ -23,9 +24,15 @@ export class BaseAdapter implements EgressEndpoint {
 
     this.channelManager = new ChannelManager(
       this.opts.channelStore ||
+        sharedChannelStoreFromEnv() ||
         new InMemoryChannelStore({
           idleTtlMs: parseInt(process.env.CHANNEL_IDLE_TTL_MS || "900000"),
         }),
+      {
+        localSweepIntervalMs: process.env.CHANNEL_LOCAL_SWEEP_INTERVAL_MS
+          ? parseInt(process.env.CHANNEL_LOCAL_SWEEP_INTERVAL_MS)
+          : undefined,
+      },
     );
 
     this.server = fastify({
@@ -48,7 +55,9 @@ export class BaseAdapter implements EgressEndpoint {
       prefix: "/api",
       channelManager: this.channelManager,
     });
-    this.server.register(healthcheck);
+    this.server.register(healthcheck, {
+      channelManager: this.channelManager,
+    });
   }
 
   protected log(...args: any[]) {

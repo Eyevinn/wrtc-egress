@@ -18,8 +18,9 @@ export interface EgressEndpointOptions {
   iceServers: ICEServer[];
   prefix: string;
   /**
-   * Storage for channel metadata. Defaults to an in-memory store that reaps
-   * idle channels after CHANNEL_IDLE_TTL_MS (default 900000 ms).
+   * Storage for channel metadata. When unset: a SharedChannelStore if
+   * CHANNEL_STORE_URL is set, otherwise an in-memory store. Both expire idle
+   * channels after CHANNEL_IDLE_TTL_MS (default 900000 ms).
    */
   channelStore?: ChannelStore;
 }

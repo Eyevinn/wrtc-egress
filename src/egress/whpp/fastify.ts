@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { WHPPEndpoint } from "../whpp";
 import { WhppAnswerRequest } from "./requests";
 import { WhppViewer } from "./viewer";
+import { httpStatusForError } from "../../core/store/errors";
 
 type Request = FastifyRequest<{
   Params: {
@@ -63,7 +64,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const err = new Error(
           "Options request failed, see server logs for more details",
         );
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );
@@ -109,7 +110,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const err = new Error(
           "Exception thrown when handling a new WHPP client connection, see server logs for more details",
         );
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );
@@ -140,7 +141,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const err = new Error(
           "Exception thrown see server logs for more details",
         );
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );
@@ -172,7 +173,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const err = new Error(
           "Exception thrown when handling answer from WHPP client",
         );
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );
@@ -206,7 +207,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
       } catch (e) {
         console.error(e);
         const err = new Error("Exception thrown when handling ICE candidate");
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );
@@ -228,7 +229,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
       } catch (e) {
         console.error(e);
         const err = new Error("Exception thrown when listing channels");
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );

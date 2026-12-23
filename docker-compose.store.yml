@@ -1,0 +1,14 @@
+# Dev-only shared channel store for running several egress instances locally
+# and for the optional integration test. Not a package dependency.
+#
+#   CHANNEL_STORE_IMAGE=<any RESP-compatible server image> \
+#     docker-compose -f docker-compose.yml -f docker-compose.store.yml up
+#
+# Then: CHANNEL_STORE_URL=resp://localhost:6379 npm run dev
+version: "3.7"
+
+services:
+  channel-store:
+    image: ${CHANNEL_STORE_IMAGE:?Set CHANNEL_STORE_IMAGE to a RESP-compatible key-value server image}
+    ports:
+      - "6379:6379/tcp"
