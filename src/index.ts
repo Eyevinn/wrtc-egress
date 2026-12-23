@@ -10,6 +10,12 @@ export {
   InMemoryChannelStoreOptions,
 } from "./core/channelStore";
 export {
+  SharedChannelStore,
+  SharedChannelStoreOptions,
+  DEFAULT_KEY_PREFIX,
+} from "./core/store/sharedChannelStore";
+export { StoreUnavailableError } from "./core/store/errors";
+export {
   FEEDBACK_VIDEO_STREAM_ID,
   FEEDBACK_VIDEO_TRACK_ID,
   FEEDBACK_VIDEO_CNAME

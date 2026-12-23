@@ -7,14 +7,58 @@ import { MediaStreamsInfo } from "./mediaStreamsInfo";
  * of this instance in a local map. Local viewers of a channel are destroyed
  * when the channel is deleted or expired by the store.
  */
+export interface ChannelManagerOptions {
+  /**
+   * Interval of the local sweep that destroys this instance's viewers of
+   * channels that disappeared from the store (deleted or expired through
+   * another instance). Only runs for stores without onExpired. Default
+   * 30000 ms, 0 disables it.
+   */
+  localSweepIntervalMs?: number;
+}
+
+const DEFAULT_LOCAL_SWEEP_INTERVAL_MS = 30_000;
+
 export class ChannelManager {
   private store: ChannelStore;
   private viewers: Map<string, Map<string, Viewer>> = new Map();
+  private sweepTimer?: ReturnType<typeof setInterval>;
 
-  constructor(store?: ChannelStore) {
+  constructor(store?: ChannelStore, opts: ChannelManagerOptions = {}) {
     this.store = store || new InMemoryChannelStore();
     if (this.store.onExpired) {
       this.store.onExpired((channelId) => this.destroyLocalViewers(channelId));
+    } else {
+      const interval =
+        opts.localSweepIntervalMs ?? DEFAULT_LOCAL_SWEEP_INTERVAL_MS;
+      if (interval > 0) {
+        this.sweepTimer = setInterval(() => {
+          this.sweepLocalViewers().catch((e) => console.error(e));
+        }, interval);
+        this.sweepTimer.unref?.();
+      }
+    }
+  }
+
+  /**
+   * Destroys local viewers of channels that no longer exist in the store.
+   * A store error skips the sweep: viewers are never destroyed because the
+   * store is unreachable.
+   */
+  async sweepLocalViewers(): Promise<void> {
+    for (const channelId of Array.from(this.viewers.keys())) {
+      let meta: ChannelMeta | undefined;
+      try {
+        meta = await this.store.get(channelId);
+      } catch (e) {
+        return;
+      }
+      if (!meta) {
+        console.log(
+          JSON.stringify({ event: "channel_gone_local_cleanup", channelId }),
+        );
+        this.destroyLocalViewers(channelId);
+      }
     }
   }
 
@@ -118,7 +162,16 @@ export class ChannelManager {
     return Array.from(this.viewers.get(channelId)?.values() || []);
   }
 
+  /** False while the channel store reports itself unreachable. */
+  isStoreHealthy(): boolean {
+    return this.store.isHealthy ? this.store.isHealthy() : true;
+  }
+
   async close(): Promise<void> {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = undefined;
+    }
     if (this.store.close) {
       await this.store.close();
     }

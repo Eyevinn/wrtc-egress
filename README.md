@@ -75,6 +75,68 @@ Link: <turn:turn.example.net:3478?transport=udp>; rel="ice-server"; username="us
 `Link` header is exposed through CORS so browser clients can read it. It is not sent on `OPTIONS`
 responses.
 
+## Multi-instance deployments: shared channel store
+
+By default channel metadata lives in process memory, so a channel is only served by the instance it was created on. To run several egress instances behind a load balancer, point them all at the same external RESP-compatible key-value store:
+
+| Variable | Default | Description |
+| -------- | ------- | ----------- |
+| `CHANNEL_STORE_URL` | unset (in-memory store) | `<scheme>://[[username]:password@]host[:port][/db]`. Port defaults to 6379, db to 0. Any scheme is accepted. TLS is used when the scheme is `resps` or `tls`, when it ends in a doubled `s` (the store's standard TLS scheme convention), or with `?tls=true`. |
+| `CHANNEL_STORE_KEY_PREFIX` | `wrtc-egress:` | Namespace for every key. |
+| `CHANNEL_IDLE_TTL_MS` | `900000` | Idle TTL. With a shared store it is the key expiry, so it must be the same on every instance. `0` disables expiry. |
+| `CHANNEL_LOCAL_SWEEP_INTERVAL_MS` | `30000` | How often an instance checks that the channels of its own viewers still exist. `0` disables the sweep. |
+
+The same store can be passed programmatically:
+
+```javascript
+import { WHEPEndpoint, SharedChannelStore, SfuType } from "@eyevinn/wrtc-egress";
+
+const endpoint = new WHEPEndpoint({
+  // ...
+  channelStore: new SharedChannelStore({
+    url: "resp://:secret@store.internal:6379/0",
+    keyPrefix: "wrtc-egress:",
+    idleTtlMs: 900000,
+  }),
+});
+```
+
+The client is built in (on `node:net` / `node:tls`). It supports a single store node with optional password or username/password authentication and database selection. Cluster and failover-monitor topologies are not supported.
+
+### Key layout
+
+| Key | Type | Content |
+| --- | ---- | ------- |
+| `<prefix>channel:<channelId>` | string | JSON `{ channelId, resourceId, mediaStreams, createdAt, lastActivityAt }`, key expiry = idle TTL |
+
+- Create is `SET <key> <json> NX PX <ttl>`: atomic create-if-absent, so when two instances create the same `channelId` at once exactly one succeeds and the other returns 500.
+- Viewer activity (`touchChannel`) is `PEXPIRE <key> <ttl>`. `lastActivityAt` is derived from the remaining TTL, so it does not depend on clocks being in sync. No instance runs a reaper: the store expires idle channels.
+- Listing uses `SCAN` with `MATCH <prefix>channel:*`, then `MGET` and `PTTL`.
+- Live viewers are never stored: each instance keeps its own. When a channel is deleted through any instance or expires, every instance destroys its local viewers of that channel the next time it accesses the channel, or at the latest on its next local sweep.
+
+### Failure behaviour
+
+- The client reconnects with exponential backoff (100 ms doubling up to 10 s) when the connection drops.
+- While the store is unreachable, channel API and WHEP/WHPP calls that need channel metadata return `503 Service Unavailable` and `GET /healthcheck` (and `GET /`) returns `503` with `{ "status": "UNHEALTHY" }`. Local viewers are kept, not destroyed, while the store is down.
+- A reply timeout (5 s) or a protocol error (malformed or oversized reply: bulk strings are capped at 4 MiB, arrays at 100000 elements, nesting at 4 levels) closes the connection, fails in-flight calls with 503 and triggers a reconnect.
+
+### Local development with a store
+
+`docker-compose.store.yml` adds a dev-only store container. Choose any RESP-compatible server image:
+
+```
+CHANNEL_STORE_IMAGE=<image> docker-compose -f docker-compose.yml -f docker-compose.store.yml up
+CHANNEL_STORE_URL=resp://localhost:6379 npm run dev
+```
+
+An optional integration test runs against it when `CHANNEL_STORE_TEST_URL` is set:
+
+```
+CHANNEL_STORE_TEST_URL=resp://localhost:6379 npx jest integration
+```
+
+Without it, `npm test` covers the store with an in-process fake server and needs no external service.
+
 ## SDP offer layout (WHEP/WHPP)
 
 The library currently answers only with a server-generated offer: the player sends a POST with an empty body, and the server responds with an SDP offer. With WHEP the player then sends its SDP answer with a PATCH to the session resource (WHPP uses PUT). A WHEP POST that carries an SDP offer from the player is rejected with 400.
@@ -112,6 +174,8 @@ The application (data channel) m-line is allocated in the SFU but is not used by
 | `/api/docs` | GET | Online API docs |
 | `/api/channel/:channelId` | POST | Create a new channel |
 | `/api/channel/:channelId` | DELETE | Delete a channel |
+| `/api/channels` | GET | List channels with metadata |
+| `/` or `/healthcheck` | GET | Health check: `200` when healthy, `503` while the shared channel store is unreachable |
 
 ## Local Development
 

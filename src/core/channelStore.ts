@@ -38,6 +38,11 @@ export interface ChannelStore {
    * because of the idle TTL. Stores that cannot notify may omit this.
    */
   onExpired?(listener: ChannelExpiredListener): void;
+  /**
+   * Optional: false while a remote store is unreachable. Used by
+   * /healthcheck. Stores without this are always considered healthy.
+   */
+  isHealthy?(): boolean;
   /** Optional: release timers / connections held by the store. */
   close?(): Promise<void> | void;
 }
