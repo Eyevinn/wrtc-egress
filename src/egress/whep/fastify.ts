@@ -25,6 +25,13 @@ type PatchRequest = FastifyRequest<{
   Body: string;
 }>;
 
+type DeleteRequest = FastifyRequest<{
+  Params: {
+    channelId: string;
+    viewerId: string;
+  };
+}>;
+
 type PostRequest = FastifyRequest<{
   Params: {
     channelId: string;
@@ -163,7 +170,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
       try {
         reply.headers({
           Accept: ["application/sdp"],
-          Allow: ["PATCH"],
+          Allow: ["PATCH", "DELETE"],
         });
         reply.code(204).send();
       } catch (e) {
@@ -209,6 +216,40 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         console.error(e);
         const err = new Error(
           "Exception thrown when handling answer from WHEP client",
+        );
+        reply.code(500).send(err.message);
+      }
+    },
+  );
+
+  // draft-ietf-wish-whep-05 sec. 4.4: a WHEP player terminates a session with an
+  // HTTP DELETE to the session URL returned in the Location header of the POST.
+  fastify.delete(
+    "/channel/:channelId/:viewerId",
+    {},
+    async (request: DeleteRequest, reply: FastifyReply) => {
+      try {
+        const channelId = request.params.channelId;
+        const viewerId = request.params.viewerId;
+
+        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
+        if (!viewer) {
+          console.error(
+            `channelId ${channelId}, viewerId ${viewerId} not found`,
+          );
+          reply.code(404).send();
+          return;
+        }
+
+        console.log(`Terminating session channelId ${channelId}, viewerId ${viewerId}`);
+        // destroy() emits "disconnect", whose handler (registered on POST)
+        // removes the viewer from the channel.
+        viewer.destroy();
+        reply.code(200).send();
+      } catch (e) {
+        console.error(e);
+        const err = new Error(
+          "Exception thrown when terminating WHEP session, see server logs for more details",
         );
         reply.code(500).send(err.message);
       }

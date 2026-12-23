@@ -7,6 +7,13 @@ import { InMemoryChannelStore } from "../core/channelStore";
 import { Viewer } from "../core/interface";
 import { MediaStreamsInfo } from "../core/mediaStreamsInfo";
 
+export const CORS_OPTIONS = {
+  exposedHeaders: ["Location", "Accept", "Allow", "Accept-POST", "Link"],
+  methods: ["POST", "GET", "OPTIONS", "PATCH", "PUT", "DELETE"],
+  preflightContinue: true,
+  strictPreflight: false,
+};
+
 export class BaseAdapter implements EgressEndpoint {
   protected opts: EgressEndpointOptions;
   protected server: FastifyInstance;
@@ -32,18 +39,7 @@ export class BaseAdapter implements EgressEndpoint {
       ignoreTrailingSlash: true,
       logger: { level: "warn" },
     });
-    this.server.register(require("fastify-cors"), {
-      exposedHeaders: [
-        "Location",
-        "Accept",
-        "Allow",
-        "Accept-POST",
-        "Link",
-      ],
-      methods: ["POST", "GET", "OPTIONS", "PATCH", "PUT"],
-      preflightContinue: true,
-      strictPreflight: false,
-    });
+    this.server.register(require("fastify-cors"), CORS_OPTIONS);
     this.server.register(api, {
       prefix: "/api",
       channelManager: this.channelManager,
