@@ -1,4 +1,5 @@
 import { SfuType } from "../core/sfu/interface";
+import { ChannelStore } from "../core/channelStore";
 
 export interface ICEServer {
   urls: string | string[];
@@ -23,6 +24,11 @@ export interface EgressEndpointOptions {
    * instance: the path then keeps the `/channel/:channelId/:viewerId` shape.
    */
   instanceId?: string;
+  /**
+   * Storage for channel metadata. Defaults to an in-memory store that reaps
+   * idle channels after CHANNEL_IDLE_TTL_MS (default 900000 ms).
+   */
+  channelStore?: ChannelStore;
 }
 
 export interface EgressEndpoint {

@@ -107,17 +107,23 @@ export default function (fastify: FastifyInstance, opts: any, done) {
 
         const channelId = request.params.channelId;
 
+        const resourceId = await adapter.getResourceIdForChannel(channelId);
+        const mediaStreams = await adapter.getMediaStreamsForChannel(channelId);
         const viewer = adapter.createViewer(
           channelId,
-          adapter.getResourceIdForChannel(channelId),
-          adapter.getMediaStreamsForChannel(channelId),
+          resourceId,
+          mediaStreams,
         );
 
         viewer.on("connect", () => {
-          adapter.addViewerToChannel(channelId, viewer);
+          adapter
+            .addViewerToChannel(channelId, viewer)
+            .catch((err) => console.error(err));
         });
         viewer.on("disconnect", () => {
-          adapter.removeViewerFromChannel(channelId, viewer);
+          adapter
+            .removeViewerFromChannel(channelId, viewer)
+            .catch((err) => console.error(err));
         });
 
         const responseBody = await viewer.generateOfferResponse();
@@ -194,13 +200,18 @@ export default function (fastify: FastifyInstance, opts: any, done) {
 
       console.log(`channelId ${channelId}, viewerId ${viewerId}`);
 
-      const viewer = findLocalViewer(adapter, routing, request.params, "PATCH");
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "PATCH",
+      );
       if (!viewer) {
         reply.code(404).send();
         return;
       }
 
-      adapter.touchChannel(channelId);
+      await adapter.touchChannel(channelId);
       await viewer.handleAnswerRequest(request.body);
       reply.code(204).send();
     } catch (e) {
@@ -217,7 +228,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
   const handleDelete = async (request: PatchRequest, reply: FastifyReply) => {
     try {
       const channelId = request.params.channelId;
-      const viewer = findLocalViewer(
+      const viewer = await findLocalViewer(
         adapter,
         routing,
         request.params,
@@ -229,7 +240,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
       }
 
       viewer.destroy();
-      adapter.removeViewerFromChannel(channelId, <WhepViewer>viewer);
+      await adapter.removeViewerFromChannel(channelId, <WhepViewer>viewer);
       reply.code(200).send();
     } catch (e) {
       console.error(e);
@@ -249,7 +260,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     {},
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
-        const channels = adapter.getChannelList();
+        const channels = await adapter.getChannelList();
         reply.code(200).send(
           channels.map((channelId) => {
             return {

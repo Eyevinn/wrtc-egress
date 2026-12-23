@@ -28,7 +28,10 @@ export interface ViewerParams {
 }
 
 interface ViewerLookup {
-  getViewerForChannel(channelId: string, viewerId: string): Viewer | undefined;
+  getViewerForChannel(
+    channelId: string,
+    viewerId: string,
+  ): Promise<Viewer | undefined>;
 }
 
 /**
@@ -61,12 +64,12 @@ export function getPathInstanceId(routing?: ViewerRouting): string | undefined {
  * path names another instance or the viewer is not held here. The caller must
  * then answer 404: the session is either gone or owned by another instance.
  */
-export function findLocalViewer(
+export async function findLocalViewer(
   adapter: ViewerLookup,
   routing: ViewerRouting | undefined,
   params: ViewerParams,
   method: string,
-): Viewer | undefined {
+): Promise<Viewer | undefined> {
   const { channelId, viewerId } = params;
   const localInstanceId = routing ? routing.instanceId : undefined;
   const otherInstance =
@@ -74,7 +77,7 @@ export function findLocalViewer(
 
   const viewer = otherInstance
     ? undefined
-    : adapter.getViewerForChannel(channelId, viewerId);
+    : await adapter.getViewerForChannel(channelId, viewerId);
   if (!viewer) {
     console.warn(
       JSON.stringify({

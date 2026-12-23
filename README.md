@@ -118,8 +118,8 @@ The application (data channel) m-line is allocated in the SFU but is not used by
 Several egress instances can serve the same channels behind a load balancer, but two things
 have to be in place.
 
-**Channel metadata.** Each instance keeps its channels in its own in-memory channel store, and
-channels are created through the management API (`POST /api/channel/:channelId`) of one
+**Channel metadata.** Each instance keeps its channels in its own channel store (by default the
+in-memory store; see the `channelStore` endpoint option), and channels are created through the management API (`POST /api/channel/:channelId`) of one
 instance. Today every instance therefore has to be given the channel itself, for example by
 having the ingest side register the channel with each instance. A shared channel store is
 tracked in #47 and is not part of this release.

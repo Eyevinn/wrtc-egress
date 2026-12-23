@@ -398,7 +398,7 @@ describe("Management API GET /channels", () => {
       audio: { ssrcs: [] },
       video: { ssrcs: [], ssrcGroups: [] },
     };
-    channelManager.createChannel("test-channel", "resource-1", mediaStreams);
+    await channelManager.createChannel("test-channel", "resource-1", mediaStreams);
 
     const response = await app.inject({
       method: "GET",
@@ -411,6 +411,46 @@ describe("Management API GET /channels", () => {
     expect(body[0].status).toEqual("active");
     expect(body[0].createdAt).toBeDefined();
     expect(body[0].lastActivityAt).toBeDefined();
+  });
+
+  test("POST /channel/:channelId for an existing channel returns 500", async () => {
+    const logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
+    const dirSpy = jest.spyOn(console, "dir").mockImplementation(() => undefined);
+    const errSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const payload = {
+      resourceId: "resource-1",
+      mediaStreams: {
+        audio: { ssrcs: [] },
+        video: { ssrcs: [], ssrcGroups: [] },
+      },
+    };
+    try {
+      const first = await app.inject({ method: "POST", url: "/channel/dup", payload });
+      expect(first.statusCode).toEqual(200);
+      const second = await app.inject({ method: "POST", url: "/channel/dup", payload });
+      expect(second.statusCode).toEqual(500);
+    } finally {
+      logSpy.mockRestore();
+      dirSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  test("DELETE /channel/:channelId removes the channel", async () => {
+    const mediaStreams = {
+      audio: { ssrcs: [] },
+      video: { ssrcs: [], ssrcGroups: [] },
+    };
+    const logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await channelManager.createChannel("gone", "resource-1", mediaStreams);
+      const del = await app.inject({ method: "DELETE", url: "/channel/gone" });
+      expect(del.statusCode).toEqual(204);
+      const list = await app.inject({ method: "GET", url: "/channels" });
+      expect(JSON.parse(list.body)).toEqual([]);
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   test("POST /channel/:channelId round-trips mediaStreams.audio.fmtp", async () => {

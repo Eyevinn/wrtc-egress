@@ -59,15 +59,15 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         console.log(`Creating channel ${channelId}`);
         console.dir(request.body, { depth: null });
 
-        const channel = channelManager.createChannel(
+        const channel = await channelManager.createChannel(
           channelId,
           request.body.resourceId,
           request.body.mediaStreams,
         );
         const responseBody: ChannelResponseBody = {
-          channelId: channel.getId(),
-          resourceId: channel.getResourceId(),
-          mediaStreams: channel.getMediaStreams(),
+          channelId: channel.channelId,
+          resourceId: channel.resourceId,
+          mediaStreams: channel.mediaStreams,
         };
         reply.code(200).send(responseBody);
       } catch (e) {
@@ -89,7 +89,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const channelId = request.params.channelId;
         console.log(`Removing channel ${channelId}`);
 
-        channelManager.removeChannel(channelId);
+        await channelManager.removeChannel(channelId);
         reply.code(204).send();
       } catch (e) {
         console.error(e);
@@ -107,13 +107,13 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     {},
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
-        const channels = channelManager.getAllChannels();
+        const channels = await channelManager.getAllChannels();
         reply.code(200).send(
           channels.map((ch) => ({
-            channelId: ch.getId(),
-            createdAt: ch.getCreatedAt().toISOString(),
-            lastActivityAt: ch.getLastActivityAt().toISOString(),
-            status: ch.getStatus(),
+            channelId: ch.channelId,
+            createdAt: new Date(ch.createdAt).toISOString(),
+            lastActivityAt: new Date(ch.lastActivityAt).toISOString(),
+            status: "active",
           })),
         );
       } catch (e) {

@@ -77,17 +77,23 @@ export default function (fastify: FastifyInstance, opts: any, done) {
       try {
         const channelId = request.params.channelId;
 
+        const resourceId = await adapter.getResourceIdForChannel(channelId);
+        const mediaStreams = await adapter.getMediaStreamsForChannel(channelId);
         const viewer = adapter.createViewer(
           channelId,
-          adapter.getResourceIdForChannel(channelId),
-          adapter.getMediaStreamsForChannel(channelId),
+          resourceId,
+          mediaStreams,
         );
 
         viewer.on("connect", () => {
-          adapter.addViewerToChannel(channelId, viewer);
+          adapter
+            .addViewerToChannel(channelId, viewer)
+            .catch((err) => console.error(err));
         });
         viewer.on("disconnect", () => {
-          adapter.removeViewerFromChannel(channelId, viewer);
+          adapter
+            .removeViewerFromChannel(channelId, viewer)
+            .catch((err) => console.error(err));
         });
 
         const responseBody = await viewer.generateOfferResponse();
@@ -130,7 +136,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     console.log(`channelId ${channelId}, viewerId ${viewerId}`);
 
     try {
-      const viewer = findLocalViewer(
+      const viewer = await findLocalViewer(
         adapter,
         routing,
         request.params,
@@ -167,13 +173,18 @@ export default function (fastify: FastifyInstance, opts: any, done) {
 
       console.log(`channelId ${channelId}, viewerId ${viewerId}`);
 
-      const viewer = findLocalViewer(adapter, routing, request.params, "PUT");
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "PUT",
+      );
       if (!viewer) {
         reply.code(404).send();
         return;
       }
 
-      adapter.touchChannel(channelId);
+      await adapter.touchChannel(channelId);
       await viewer.handleAnswerRequest(request.body);
       reply.code(204).send();
     } catch (e) {
@@ -192,14 +203,19 @@ export default function (fastify: FastifyInstance, opts: any, done) {
 
       console.log(`channelId ${channelId}, viewerId ${viewerId}`);
 
-      const viewer = findLocalViewer(adapter, routing, request.params, "PATCH");
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "PATCH",
+      );
       if (!viewer) {
         reply.code(404).send();
         return;
       }
 
       if (viewer.supportIceTrickle()) {
-        adapter.touchChannel(channelId);
+        await adapter.touchChannel(channelId);
         await viewer.handleIceCandidateRequest(request.body);
         reply.code(204).send();
       } else {
@@ -223,7 +239,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     {},
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
-        const channels = adapter.getChannelList();
+        const channels = await adapter.getChannelList();
         reply.code(200).send(
           channels.map((channelId) => {
             return {
