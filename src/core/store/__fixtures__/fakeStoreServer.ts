@@ -20,6 +20,11 @@ export class FakeStoreServer {
   password?: string;
   /** When true, commands are read but never answered. */
   stalled = false;
+  /**
+   * Raw replies that replace the normal handling of a command, by command
+   * name (e.g. `{ MGET: ":1\r\n" }`). `*` matches every command but AUTH.
+   */
+  overrides: Record<string, string> = {};
   /** Count of commands received, by command name. */
   commandCounts: Record<string, number> = {};
   port = 0;
@@ -111,6 +116,11 @@ export class FakeStoreServer {
           } else {
             socket.write("-WRONGPASS invalid password\r\n");
           }
+          continue;
+        }
+        const override = this.overrides[name] ?? this.overrides["*"];
+        if (override !== undefined) {
+          socket.write(override);
           continue;
         }
         if (!authed) {

@@ -252,7 +252,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const err = new Error(
           "Exception thrown when terminating WHEP session, see server logs for more details",
         );
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );

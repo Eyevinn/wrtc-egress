@@ -29,6 +29,12 @@ export interface ChannelStore {
    */
   create(meta: ChannelMeta): Promise<boolean>;
   get(channelId: string): Promise<ChannelMeta | undefined>;
+  /**
+   * Optional: looks up several channels at once, one result per id in the
+   * same order. Lets remote stores batch round trips; callers fall back to
+   * get() per id when it is missing.
+   */
+  getMany?(channelIds: string[]): Promise<(ChannelMeta | undefined)[]>;
   /** Refreshes lastActivityAt and the idle TTL. No-op for unknown channels. */
   touch(channelId: string): Promise<void>;
   delete(channelId: string): Promise<void>;

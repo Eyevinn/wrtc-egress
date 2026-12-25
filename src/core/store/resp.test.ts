@@ -109,6 +109,10 @@ describe("RespParser", () => {
       ["bulk longer than declared", "$2\r\nabc\r\n"],
       ["array length below -1", "*-5\r\n"],
       ["malformed element in array", "*2\r\n:1\r\n?\r\n"],
+      ["negative zero integer", ":-0\r\n"],
+      ["negative zero bulk length", "$-0\r\n"],
+      ["negative zero array length", "*-0\r\n"],
+      ["plus-signed bulk length", "$+5\r\nhello\r\n"],
     ])("rejects %s", (_name, input) => {
       expect(() => feed(input)).toThrow(RespProtocolError);
     });
@@ -171,6 +175,77 @@ describe("RespParser", () => {
       expect(() =>
         parser.feed(Buffer.from("$1000\r\n" + "a".repeat(100))),
       ).toThrow(/Buffered reply exceeds limit/);
+    });
+  });
+
+  describe("linear work for replies split into small chunks", () => {
+    // A large array of bulk strings fed in 16 KiB chunks. Before the parser
+    // was made incremental every chunk re-parsed and re-decoded the reply
+    // from its first byte, so the work grew with the square of its size.
+    const count = 100_000;
+    const items = Array.from({ length: count }, (_, i) =>
+      `value-${i}`.padEnd(40, "x"),
+    );
+    const frame = encodeCommand(items);
+    const chunkSize = 16 * 1024;
+    const limits = {
+      maxArrayLength: count,
+      maxBufferedBytes: 32 * 1024 * 1024,
+    };
+
+    it("decodes and copies each byte a bounded number of times", () => {
+      const toStringSpy = jest.spyOn(Buffer.prototype, "toString");
+      const concatSpy = jest.spyOn(Buffer, "concat");
+      try {
+        const parser = new RespParser(limits);
+        const out: unknown[] = [];
+        for (let i = 0; i < frame.length; i += chunkSize) {
+          out.push(...parser.feed(frame.subarray(i, i + chunkSize)));
+        }
+        expect(out).toEqual([items]);
+        expect(parser.pendingBytes()).toBe(0);
+
+        const decoded = toStringSpy.mock.calls.reduce((sum, call) => {
+          const [, start = 0, end = 0] = call as unknown as [
+            string,
+            number,
+            number,
+          ];
+          return sum + Math.max(0, end - start);
+        }, 0);
+        const copied = concatSpy.mock.results.reduce(
+          (sum, r) => sum + (r.value as Buffer).length,
+          0,
+        );
+        // Each payload and header byte is decoded once, and only short
+        // carried-over header fragments are ever copied.
+        expect(decoded).toBeLessThanOrEqual(frame.length);
+        expect(copied).toBeLessThan(frame.length);
+      } finally {
+        toStringSpy.mockRestore();
+        concatSpy.mockRestore();
+      }
+    });
+
+    it("parses a large bulk string fed in small chunks with one join", () => {
+      const payload = "y".repeat(1024 * 1024);
+      const bulk = encodeCommand([payload]);
+      const concatSpy = jest.spyOn(Buffer, "concat");
+      try {
+        const parser = new RespParser();
+        const out: unknown[] = [];
+        for (let i = 0; i < bulk.length; i += 1024) {
+          out.push(...parser.feed(bulk.subarray(i, i + 1024)));
+        }
+        expect(out).toEqual([[payload]]);
+        const copied = concatSpy.mock.results.reduce(
+          (sum, r) => sum + (r.value as Buffer).length,
+          0,
+        );
+        expect(copied).toBeLessThan(2 * bulk.length);
+      } finally {
+        concatSpy.mockRestore();
+      }
     });
   });
 });

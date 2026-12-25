@@ -23,6 +23,7 @@ export class ChannelManager {
   private store: ChannelStore;
   private viewers: Map<string, Map<string, Viewer>> = new Map();
   private sweepTimer?: ReturnType<typeof setInterval>;
+  private sweepInProgress = false;
 
   constructor(store?: ChannelStore, opts: ChannelManagerOptions = {}) {
     this.store = store || new InMemoryChannelStore();
@@ -43,23 +44,49 @@ export class ChannelManager {
   /**
    * Destroys local viewers of channels that no longer exist in the store.
    * A store error skips the sweep: viewers are never destroyed because the
-   * store is unreachable.
+   * store is unreachable. A sweep that starts while the previous one is still
+   * running is skipped, so a slow store cannot make sweeps pile up. Uses the
+   * store's batched getMany() when available.
    */
   async sweepLocalViewers(): Promise<void> {
-    for (const channelId of Array.from(this.viewers.keys())) {
-      let meta: ChannelMeta | undefined;
+    if (this.sweepInProgress) {
+      return;
+    }
+    this.sweepInProgress = true;
+    try {
+      const channelIds = Array.from(this.viewers.keys());
+      if (channelIds.length === 0) {
+        return;
+      }
+      let metas: (ChannelMeta | undefined)[];
       try {
-        meta = await this.store.get(channelId);
+        metas = this.store.getMany
+          ? await this.store.getMany(channelIds)
+          : await this.getSequentially(channelIds);
       } catch (e) {
         return;
       }
-      if (!meta) {
-        console.log(
-          JSON.stringify({ event: "channel_gone_local_cleanup", channelId }),
-        );
-        this.destroyLocalViewers(channelId);
-      }
+      channelIds.forEach((channelId, idx) => {
+        if (!metas[idx]) {
+          console.log(
+            JSON.stringify({ event: "channel_gone_local_cleanup", channelId }),
+          );
+          this.destroyLocalViewers(channelId);
+        }
+      });
+    } finally {
+      this.sweepInProgress = false;
     }
+  }
+
+  private async getSequentially(
+    channelIds: string[],
+  ): Promise<(ChannelMeta | undefined)[]> {
+    const metas: (ChannelMeta | undefined)[] = [];
+    for (const channelId of channelIds) {
+      metas.push(await this.store.get(channelId));
+    }
+    return metas;
   }
 
   getStore(): ChannelStore {

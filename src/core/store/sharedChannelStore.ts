@@ -1,5 +1,12 @@
 import { ChannelMeta, ChannelStore } from "../channelStore";
-import { KvClient, KvClientOptions, parseStoreUrl } from "./client";
+import {
+  isLoopbackHost,
+  KvClient,
+  KvClientOptions,
+  ParsedStoreUrl,
+  parseStoreUrl,
+} from "./client";
+import { StoreUnavailableError } from "./errors";
 import { RespError, RespValue } from "./resp";
 
 export const DEFAULT_KEY_PREFIX = "wrtc-egress:";
@@ -23,6 +30,30 @@ export interface SharedChannelStoreOptions {
 
 const SCAN_COUNT = 200;
 const MGET_BATCH = 500;
+
+/**
+ * Error reply codes meaning the store cannot serve requests on this
+ * connection right now (still loading its data set, a read-only replica after
+ * a failover, lost authentication, no reachable primary, busy running a
+ * script). They fail the request with StoreUnavailableError and drop the
+ * connection, so the healthcheck reports unhealthy and the client reconnects
+ * (and re-authenticates) with backoff.
+ */
+const CONNECTION_UNAVAILABLE_CODES = new Set([
+  "LOADING",
+  "READONLY",
+  "NOAUTH",
+  "MASTERDOWN",
+  "BUSY",
+  "TRYAGAIN",
+  "CLUSTERDOWN",
+]);
+/**
+ * Error reply codes meaning the store refuses writes (out of memory, failed
+ * persistence). The request fails with StoreUnavailableError, but the
+ * connection is kept because reads still work.
+ */
+const WRITE_UNAVAILABLE_CODES = new Set(["OOM", "MISCONF"]);
 
 /**
  * ChannelStore backed by an external RESP-compatible key-value store, so
@@ -51,6 +82,7 @@ export class SharedChannelStore implements ChannelStore {
       opts.idleTtlMs !== undefined && opts.idleTtlMs > 0
         ? Math.floor(opts.idleTtlMs)
         : undefined;
+    logStoreConfig(target);
     this.client = new KvClient({ ...opts.client, ...target });
     this.client.connect();
   }
@@ -75,7 +107,13 @@ export class SharedChannelStore implements ChannelStore {
       args.push("PX", this.idleTtlMs);
     }
     const reply = await this.cmd(args);
-    return reply === "OK";
+    if (reply === "OK") {
+      return true;
+    }
+    if (reply === null) {
+      return false;
+    }
+    throw this.protocolViolation("SET");
   }
 
   async get(channelId: string): Promise<ChannelMeta | undefined> {
@@ -84,7 +122,14 @@ export class SharedChannelStore implements ChannelStore {
       this.cmd(["GET", key]),
       this.idleTtlMs ? this.cmd(["PTTL", key]) : Promise.resolve(null),
     ]);
+    this.expectValue(raw, "GET");
+    this.expectTtl(pttl, "PTTL");
     return this.decode(raw, pttl);
+  }
+
+  /** Looks up several channels with batched MGET round trips. */
+  async getMany(channelIds: string[]): Promise<(ChannelMeta | undefined)[]> {
+    return this.fetchMany(channelIds.map((id) => this.key(id)));
   }
 
   async touch(channelId: string): Promise<void> {
@@ -95,7 +140,9 @@ export class SharedChannelStore implements ChannelStore {
     }
     // No TTL: keep lastActivityAt in the record. XX never resurrects a
     // channel deleted in between.
-    const meta = this.decode(await this.cmd(["GET", key]), null);
+    const raw = await this.cmd(["GET", key]);
+    this.expectValue(raw, "GET");
+    const meta = this.decode(raw, null);
     if (meta) {
       meta.lastActivityAt = Date.now();
       await this.cmd(["SET", key, JSON.stringify(meta), "XX"]);
@@ -125,7 +172,7 @@ export class SharedChannelStore implements ChannelStore {
         typeof reply[0] !== "string" ||
         !Array.isArray(reply[1])
       ) {
-        throw new Error("Unexpected SCAN reply from channel store");
+        throw this.protocolViolation("SCAN");
       }
       cursor = reply[0];
       for (const k of reply[1]) {
@@ -135,24 +182,9 @@ export class SharedChannelStore implements ChannelStore {
       }
     } while (cursor !== "0");
 
-    const all = Array.from(keys);
-    const result: ChannelMeta[] = [];
-    for (let i = 0; i < all.length; i += MGET_BATCH) {
-      const batch = all.slice(i, i + MGET_BATCH);
-      const [values, ...pttls] = await Promise.all([
-        this.cmd(["MGET", ...batch]),
-        ...(this.idleTtlMs ? batch.map((k) => this.cmd(["PTTL", k])) : []),
-      ]);
-      if (!Array.isArray(values) || values.length !== batch.length) {
-        throw new Error("Unexpected MGET reply from channel store");
-      }
-      values.forEach((raw, idx) => {
-        const meta = this.decode(raw, this.idleTtlMs ? pttls[idx] : null);
-        if (meta) {
-          result.push(meta);
-        }
-      });
-    }
+    const result = (await this.fetchMany(Array.from(keys))).filter(
+      (meta): meta is ChannelMeta => meta !== undefined,
+    );
     return result.sort((a, b) => a.createdAt - b.createdAt);
   }
 
@@ -164,12 +196,66 @@ export class SharedChannelStore implements ChannelStore {
     return this.prefix + "channel:" + channelId;
   }
 
+  /** MGET (+ PTTL) in batches; one entry per key, in order. */
+  private async fetchMany(keys: string[]): Promise<(ChannelMeta | undefined)[]> {
+    const result: (ChannelMeta | undefined)[] = [];
+    for (let i = 0; i < keys.length; i += MGET_BATCH) {
+      const batch = keys.slice(i, i + MGET_BATCH);
+      const [values, ...pttls] = await Promise.all([
+        this.cmd(["MGET", ...batch]),
+        ...(this.idleTtlMs ? batch.map((k) => this.cmd(["PTTL", k])) : []),
+      ]);
+      if (!Array.isArray(values) || values.length !== batch.length) {
+        throw this.protocolViolation("MGET");
+      }
+      values.forEach((raw, idx) => {
+        this.expectValue(raw, "MGET");
+        const pttl = this.idleTtlMs ? pttls[idx] : null;
+        this.expectTtl(pttl, "PTTL");
+        result.push(this.decode(raw, pttl));
+      });
+    }
+    return result;
+  }
+
   private async cmd(args: (string | number)[]): Promise<RespValue> {
     const reply = await this.client.command(args);
     if (reply instanceof RespError) {
+      const code = reply.message.split(" ", 1)[0].toUpperCase();
+      if (CONNECTION_UNAVAILABLE_CODES.has(code)) {
+        this.client.invalidate(`Channel store unavailable: ${code}`);
+        throw new StoreUnavailableError(`Channel store unavailable: ${code}`);
+      }
+      if (WRITE_UNAVAILABLE_CODES.has(code)) {
+        throw new StoreUnavailableError(`Channel store unavailable: ${code}`);
+      }
       throw new Error(`Channel store error: ${reply.message}`);
     }
     return reply;
+  }
+
+  /** A GET / MGET element must be a bulk string or null. */
+  private expectValue(raw: RespValue, command: string): void {
+    if (raw !== null && typeof raw !== "string") {
+      throw this.protocolViolation(command);
+    }
+  }
+
+  /** A PTTL reply must be an integer (or null when PTTL was not sent). */
+  private expectTtl(pttl: RespValue, command: string): void {
+    if (pttl !== null && typeof pttl !== "number") {
+      throw this.protocolViolation(command);
+    }
+  }
+
+  /**
+   * A reply of the wrong shape means the connection can no longer be
+   * trusted to be in sync: drop it, like a parse error.
+   */
+  private protocolViolation(command: string): StoreUnavailableError {
+    const reason = `Unexpected ${command} reply from channel store`;
+    this.client.invalidate(reason);
+    return new StoreUnavailableError(reason);
   }
 
   private decode(raw: RespValue, pttl: RespValue): ChannelMeta | undefined {
@@ -201,6 +287,35 @@ export class SharedChannelStore implements ChannelStore {
       meta.lastActivityAt = Math.max(meta.lastActivityAt, derived);
     }
     return meta;
+  }
+}
+
+/**
+ * Logs the selected transport without credentials, and warns when a password
+ * would cross the network in cleartext.
+ */
+function logStoreConfig(target: ParsedStoreUrl): void {
+  console.log(
+    JSON.stringify({
+      event: "channel_store_config",
+      tls: target.tls,
+      host: target.host,
+      port: target.port,
+      db: target.db ?? 0,
+      auth: target.password !== undefined,
+    }),
+  );
+  if (!target.tls && target.password !== undefined && !isLoopbackHost(target.host)) {
+    console.warn(
+      JSON.stringify({
+        event: "channel_store_plaintext_credentials",
+        host: target.host,
+        port: target.port,
+        message:
+          "The channel store password is sent without TLS to a non-loopback host. " +
+          "Use resps:// or ?tls=true unless the network path is trusted.",
+      }),
+    );
   }
 }
 

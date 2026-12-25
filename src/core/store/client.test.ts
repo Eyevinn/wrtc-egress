@@ -44,11 +44,38 @@ describe("parseStoreUrl", () => {
     ["resps://h", true],
     ["tls://h", true],
     ["fooss://h", true],
-    ["foos://h", false],
     ["resp://h?tls=true", true],
     ["resp://h", false],
+    ["tcp://h", false],
+    ["foos://h?tls=true", true],
+    ["foos://h?tls=false", false],
+    ["kv://h?tls=false", false],
+    ["resps://h?tls=true", true],
   ])("detects TLS for %s", (url, expected) => {
     expect(parseStoreUrl(url).tls).toBe(expected);
+  });
+
+  it.each([
+    // Unrecognised schemes never fall back to plaintext silently
+    "foos://:pw@h",
+    "kv://h",
+    "resp-tls://h",
+    // tls must be exactly true or false
+    "resp://h?tls=1",
+    "foos://h?tls=yes",
+    // contradiction: TLS scheme with tls=false
+    "resps://h?tls=false",
+    "fooss://h?tls=false",
+  ])("fails closed for %s", (url) => {
+    expect(() => parseStoreUrl(url)).toThrow(/Channel store URL/);
+  });
+
+  it("does not echo credentials in the unrecognised-scheme error", () => {
+    expect(() => parseStoreUrl("foos://user:s3cret@h")).toThrow(
+      expect.objectContaining({
+        message: expect.not.stringContaining("s3cret"),
+      }),
+    );
   });
 
   it.each(["not a url", "resp://h:0", "resp://h/abc", "resp://"])(
@@ -137,6 +164,27 @@ describe("KvClient", () => {
     expect(client.isReady()).toBe(false);
     server.stalled = false;
     await client.waitUntilReady(2000);
+  });
+
+  it("invalidate() drops the connection and reconnects", async () => {
+    client = newClient();
+    await client.waitUntilReady();
+    client.invalidate("test");
+    expect(client.isReady()).toBe(false);
+    await client.waitUntilReady(2000);
+    expect(await client.command(["PING"])).toBe("PONG");
+  });
+
+  it("close() rejects a pending waitUntilReady and clears its timer", async () => {
+    server.stalled = true;
+    client = newClient();
+    const waiting = client.waitUntilReady(60_000);
+    await client.close();
+    await expect(waiting).rejects.toBeInstanceOf(StoreUnavailableError);
+    expect(client.listenerCount("ready")).toBe(0);
+    await expect(client.waitUntilReady()).rejects.toBeInstanceOf(
+      StoreUnavailableError,
+    );
   });
 
   describe("against a misbehaving server", () => {

@@ -135,6 +135,81 @@ describe("ChannelManager", () => {
     });
   });
 
+  describe("local sweep", () => {
+    const remoteStore = (backing: InMemoryChannelStore): ChannelStore => ({
+      create: (m: ChannelMeta) => backing.create(m),
+      get: (id) => backing.get(id),
+      touch: (id) => backing.touch(id),
+      delete: (id) => backing.delete(id),
+      list: () => backing.list(),
+    });
+
+    it("uses one getMany call when the store offers it", async () => {
+      const backing = new InMemoryChannelStore();
+      const store = remoteStore(backing);
+      const get = jest.spyOn(store, "get");
+      store.getMany = jest.fn((ids: string[]) =>
+        Promise.all(ids.map((id) => backing.get(id))),
+      );
+      manager = new ChannelManager(store, { localSweepIntervalMs: 0 });
+      for (const id of ["ch1", "ch2", "ch3"]) {
+        await manager.createChannel(id, "res", mockMediaStreams);
+      }
+      const viewers = ["ch1", "ch2", "ch3"].map((id) => mockViewer("v-" + id));
+      for (const [i, id] of ["ch1", "ch2", "ch3"].entries()) {
+        await manager.addViewer(id, viewers[i]);
+      }
+      get.mockClear();
+      await backing.delete("ch2");
+
+      await manager.sweepLocalViewers();
+
+      expect(store.getMany).toHaveBeenCalledTimes(1);
+      expect(store.getMany).toHaveBeenCalledWith(["ch1", "ch2", "ch3"]);
+      expect(get).not.toHaveBeenCalled();
+      expect(viewers.map((v) => v.destroy.mock.calls.length)).toEqual([0, 1, 0]);
+    });
+
+    it("skips a sweep while the previous one is still running", async () => {
+      const backing = new InMemoryChannelStore();
+      const store = remoteStore(backing);
+      let release: () => void = () => undefined;
+      store.getMany = jest.fn(
+        (ids: string[]) =>
+          new Promise<(ChannelMeta | undefined)[]>((resolve) => {
+            release = () => resolve(ids.map(() => undefined));
+          }),
+      );
+      manager = new ChannelManager(store, { localSweepIntervalMs: 0 });
+      await manager.createChannel("ch1", "res", mockMediaStreams);
+      const v1 = mockViewer("v1");
+      await manager.addViewer("ch1", v1);
+
+      const first = manager.sweepLocalViewers();
+      await manager.sweepLocalViewers();
+      await manager.sweepLocalViewers();
+      expect(store.getMany).toHaveBeenCalledTimes(1);
+
+      release();
+      await first;
+      expect(v1.destroy).toHaveBeenCalledTimes(1);
+      await manager.sweepLocalViewers(); // runs again once the first is done
+      expect(store.getMany).toHaveBeenCalledTimes(1); // no local viewers left
+    });
+
+    it("keeps viewers when the store fails during a sweep", async () => {
+      const backing = new InMemoryChannelStore();
+      const store = remoteStore(backing);
+      store.getMany = jest.fn().mockRejectedValue(new Error("down"));
+      manager = new ChannelManager(store, { localSweepIntervalMs: 0 });
+      await manager.createChannel("ch1", "res", mockMediaStreams);
+      const v1 = mockViewer("v1");
+      await manager.addViewer("ch1", v1);
+      await manager.sweepLocalViewers();
+      expect(v1.destroy).not.toHaveBeenCalled();
+    });
+  });
+
   describe("idle reaping", () => {
     beforeEach(() => {
       jest.useFakeTimers();

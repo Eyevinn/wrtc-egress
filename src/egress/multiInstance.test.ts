@@ -223,6 +223,14 @@ describe("multi-instance deployment with a shared channel store", () => {
         })
       ).statusCode,
     ).toBe(503);
+    expect(
+      (
+        await inject(b, {
+          method: "DELETE",
+          url: `/whep/channel/ch1/${viewer.getId()}`,
+        })
+      ).statusCode,
+    ).toBe(503);
 
     await b.channelManager.sweepLocalViewers();
     expect(viewer.destroy).not.toHaveBeenCalled();

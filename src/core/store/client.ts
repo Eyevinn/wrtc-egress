@@ -40,15 +40,20 @@ export interface ParsedStoreUrl {
 }
 
 const DEFAULT_PORT = 6379;
-/** Schemes that always mean TLS, besides the "doubled trailing s" rule. */
+/** Schemes that mean plaintext TCP. */
+const PLAIN_SCHEMES = new Set(["resp", "tcp"]);
+/** Schemes that mean TLS, besides the "doubled trailing s" rule. */
 const TLS_SCHEMES = new Set(["resps", "tls"]);
 
 /**
- * Parses `<scheme>://[[username]:password@]host[:port][/db]`.
+ * Parses `<scheme>://[[username]:password@]host[:port][/db][?tls=true|false]`.
  *
- * TLS is used when the scheme is `resps` or `tls`, or when the scheme ends
- * in a doubled `s` (the store's standard TLS scheme is its plain scheme with
- * one more `s` appended), or when the query has `tls=true`.
+ * The transport is never guessed into plaintext:
+ * - `resp` and `tcp` are plaintext; `resps`, `tls` and any scheme ending in a
+ *   doubled `s` (the store's standard TLS scheme is its plain scheme with
+ *   one more `s` appended) are TLS.
+ * - `?tls=true` or `?tls=false` states the transport explicitly and is
+ *   required for any other scheme. `?tls=false` on a TLS scheme is rejected.
  */
 export function parseStoreUrl(raw: string): ParsedStoreUrl {
   let url: URL;
@@ -74,10 +79,28 @@ export function parseStoreUrl(raw: string): ParsedStoreUrl {
     }
     db = parseInt(path, 10);
   }
-  const useTls =
-    TLS_SCHEMES.has(scheme) ||
-    /ss$/.test(scheme) ||
-    url.searchParams.get("tls") === "true";
+  const tlsParam = url.searchParams.get("tls");
+  if (tlsParam !== null && tlsParam !== "true" && tlsParam !== "false") {
+    throw new Error("Channel store URL: tls must be true or false");
+  }
+  let schemeTls: boolean | undefined;
+  if (TLS_SCHEMES.has(scheme) || /ss$/.test(scheme)) {
+    schemeTls = true;
+  } else if (PLAIN_SCHEMES.has(scheme)) {
+    schemeTls = false;
+  }
+  if (schemeTls === true && tlsParam === "false") {
+    throw new Error(
+      `Channel store URL: scheme "${scheme}" is TLS but tls=false was given`,
+    );
+  }
+  const useTls = tlsParam !== null ? tlsParam === "true" : schemeTls;
+  if (useTls === undefined) {
+    throw new Error(
+      `Channel store URL: unrecognised scheme "${scheme}". Use resp:// (plaintext) ` +
+        "or resps:// (TLS), or state the transport with ?tls=true or ?tls=false",
+    );
+  }
   return {
     host,
     port,
@@ -86,6 +109,17 @@ export function parseStoreUrl(raw: string): ParsedStoreUrl {
     password: url.password ? decodeURIComponent(url.password) : undefined,
     db,
   };
+}
+
+/** True for hosts that never leave the machine. */
+export function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return (
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)
+  );
 }
 
 interface PendingCommand {
@@ -106,7 +140,7 @@ type State = "idle" | "connecting" | "ready" | "backoff" | "closed";
  * timeout or socket error tears the connection down, fails every in-flight
  * command and schedules a reconnect.
  *
- * Events: "ready", "down" (err).
+ * Events: "ready", "down" (err), "closed".
  */
 export class KvClient extends EventEmitter {
   private opts: Required<
@@ -180,16 +214,29 @@ export class KvClient extends EventEmitter {
       return Promise.resolve();
     }
     this.connect();
+    if (this.state === "closed") {
+      return Promise.reject(new StoreUnavailableError("Client closed"));
+    }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const cleanup = () => {
+        clearTimeout(timer);
         this.off("ready", onReady);
+        this.off("closed", onClosed);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
         reject(new StoreUnavailableError("Timed out waiting for channel store"));
       }, timeoutMs);
       const onReady = () => {
-        clearTimeout(timer);
+        cleanup();
         resolve();
       };
+      const onClosed = () => {
+        cleanup();
+        reject(new StoreUnavailableError("Client closed"));
+      };
       this.once("ready", onReady);
+      this.once("closed", onClosed);
     });
   }
 
@@ -207,6 +254,18 @@ export class KvClient extends EventEmitter {
       this.reconnectTimer = undefined;
     }
     this.teardown(new StoreUnavailableError("Client closed"));
+    this.emit("closed");
+  }
+
+  /**
+   * Treats the current connection as failed, e.g. after a reply of the wrong
+   * shape or a server error saying it cannot serve requests: fails in-flight
+   * commands and reconnects with backoff.
+   */
+  invalidate(reason: string): void {
+    if (this.socket) {
+      this.fail(this.socket, new Error(reason));
+    }
   }
 
   private send(socket: net.Socket, args: (string | number)[]): Promise<RespValue> {
