@@ -180,4 +180,31 @@ describe("ChannelManager", () => {
       expect(await manager.getAllChannels()).toHaveLength(1);
     });
   });
+
+  describe("removeChannel()", () => {
+    it("calls destroy() on every viewer in the channel", async () => {
+      await manager.createChannel("ch1", "res1", mockMediaStreams);
+      const v1 = mockViewer("v1");
+      const v2 = mockViewer("v2");
+      await manager.addViewer("ch1", v1);
+      await manager.addViewer("ch1", v2);
+      await manager.removeChannel("ch1");
+      expect(v1.destroy).toHaveBeenCalledTimes(1);
+      expect(v2.destroy).toHaveBeenCalledTimes(1);
+      expect(manager.getLocalViewers("ch1")).toHaveLength(0);
+      expect(await manager.getChannel("ch1")).toBeUndefined();
+    });
+
+    it("tolerates a viewer that removes itself from the channel on destroy", async () => {
+      await manager.createChannel("ch1", "res1", mockMediaStreams);
+      const v1 = mockViewer("v1");
+      const v2 = mockViewer("v2");
+      v1.destroy.mockImplementation(() => manager.removeViewer("ch1", v1));
+      await manager.addViewer("ch1", v1);
+      await manager.addViewer("ch1", v2);
+      await manager.removeChannel("ch1");
+      expect(v1.destroy).toHaveBeenCalledTimes(1);
+      expect(v2.destroy).toHaveBeenCalledTimes(1);
+    });
+  });
 });

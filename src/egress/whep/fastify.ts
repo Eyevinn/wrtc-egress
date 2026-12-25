@@ -29,6 +29,10 @@ type PatchRequest = FastifyRequest<{
   Body: string;
 }>;
 
+type DeleteRequest = FastifyRequest<{
+  Params: ViewerParams;
+}>;
+
 type PostRequest = FastifyRequest<{
   Params: {
     channelId: string;
@@ -223,11 +227,12 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     }
   };
 
-  // draft-ietf-wish-whep: the player terminates the session with a DELETE to
-  // the session URL, answered with 200 OK.
-  const handleDelete = async (request: PatchRequest, reply: FastifyReply) => {
+  // draft-ietf-wish-whep-05 sec. 4.4: a WHEP player terminates a session with an
+  // HTTP DELETE to the session URL returned in the Location header of the POST.
+  const handleDelete = async (request: DeleteRequest, reply: FastifyReply) => {
     try {
       const channelId = request.params.channelId;
+      const viewerId = request.params.viewerId;
       const viewer = await findLocalViewer(
         adapter,
         routing,
@@ -239,12 +244,18 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         return;
       }
 
+      console.log(
+        `Terminating session channelId ${channelId}, viewerId ${viewerId}`,
+      );
+      // destroy() emits "disconnect", whose handler (registered on POST)
+      // removes the viewer from the channel.
       viewer.destroy();
-      await adapter.removeViewerFromChannel(channelId, <WhepViewer>viewer);
       reply.code(200).send();
     } catch (e) {
       console.error(e);
-      const err = new Error("Exception thrown when deleting WHEP session");
+      const err = new Error(
+        "Exception thrown when terminating WHEP session, see server logs for more details",
+      );
       reply.code(500).send(err.message);
     }
   };

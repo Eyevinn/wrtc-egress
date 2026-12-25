@@ -2,6 +2,8 @@ import fastify from "fastify";
 import api, { getSessionPath } from "./fastify";
 import managementApi from "../../core/api";
 import { ChannelManager } from "../../core/channelManager";
+import { WhepViewer } from "./viewer";
+import { CORS_OPTIONS } from "../base";
 
 describe("WHEP API", () => {
   let app;
@@ -146,19 +148,24 @@ describe("WHEP viewer routing by instance id", () => {
   beforeEach(() => {
     warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
     jest.spyOn(console, "log").mockImplementation(() => undefined);
+    // Like the real WhepViewer (#50), destroy() emits "disconnect", whose
+    // handler registered on POST removes the viewer from the channel.
+    const handlers: Record<string, () => void> = {};
     viewer = {
-      on: jest.fn(),
+      on: jest.fn((event: string, handler: () => void) => {
+        handlers[event] = handler;
+      }),
       getId: () => "viewer-uuid",
       generateOfferResponse: jest.fn().mockResolvedValue("v=0\r\n"),
       handleAnswerRequest: jest.fn().mockResolvedValue(undefined),
-      destroy: jest.fn(),
+      destroy: jest.fn(() => handlers["disconnect"]?.()),
     };
     adapter = {
       getResourceIdForChannel: () => "resource-1",
       getMediaStreamsForChannel: () => ({}),
       createViewer: jest.fn(() => viewer),
       addViewerToChannel: jest.fn(),
-      removeViewerFromChannel: jest.fn(),
+      removeViewerFromChannel: jest.fn().mockResolvedValue(undefined),
       getViewerForChannel: jest.fn((channelId, viewerId) =>
         channelId === "abc" && viewerId === "viewer-uuid" ? viewer : undefined,
       ),
@@ -475,6 +482,189 @@ describe("Management API GET /channels", () => {
     } finally {
       logSpy.mockRestore();
       dirSpy.mockRestore();
+    }
+  });
+});
+
+describe("WHEP session termination (DELETE)", () => {
+  let app;
+  let channelManager: ChannelManager;
+  let adapter;
+  let sfuProtocol;
+  let logSpy;
+  let errSpy;
+
+  const mediaStreams = {
+    audio: { ssrcs: [] },
+    video: { ssrcs: [], ssrcGroups: [] },
+  };
+
+  beforeEach(async () => {
+    logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
+    errSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    channelManager = new ChannelManager();
+    await channelManager.createChannel("abc", "resource-1", mediaStreams);
+    sfuProtocol = {
+      log: jest.fn(),
+      allocateEndpoint: jest.fn(),
+      configureEndpoint: jest.fn().mockResolvedValue(undefined),
+    };
+    // Adapter stub backed by a real ChannelManager and real WhepViewer, so the
+    // viewer's own destroy() -> "disconnect" -> removeViewerFromChannel path runs.
+    adapter = {
+      getBaseUrl: () => "/whep",
+      getResourceIdForChannel: async (id) =>
+        (await channelManager.getChannel(id))?.resourceId,
+      getMediaStreamsForChannel: async (id) =>
+        (await channelManager.getChannel(id))?.mediaStreams,
+      createViewer: jest.fn((channelId, resourceId, streams) => {
+        const viewer = new WhepViewer(
+          channelId,
+          resourceId,
+          sfuProtocol,
+          streams,
+        );
+        // Skip SDP generation; keep the real "connect" emission.
+        viewer.generateOfferResponse = jest.fn(async () => {
+          viewer.emit("connect");
+          return "v=0\r\n";
+        });
+        jest.spyOn(viewer, "destroy");
+        return viewer;
+      }),
+      addViewerToChannel: async (id, viewer) => {
+        await channelManager.addViewer(id, viewer);
+      },
+      removeViewerFromChannel: async (id, viewer) => {
+        channelManager.removeViewer(id, viewer);
+      },
+      getViewerForChannel: (id, viewerId) =>
+        channelManager.getViewer(id, viewerId),
+      touchChannel: (id) => channelManager.touchChannel(id),
+      getIceServers: () => [],
+    };
+    app = fastify({ ignoreTrailingSlash: true });
+    app.register(require("fastify-cors"), CORS_OPTIONS);
+    app.register(api, { prefix: "/whep", adapter });
+  });
+
+  afterEach(() => {
+    app.close();
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+  });
+
+  const createSession = async (): Promise<string> => {
+    const post = await app.inject({
+      method: "POST",
+      url: "/whep/channel/abc",
+      headers: { "content-type": "application/sdp" },
+      payload: "",
+    });
+    expect(post.statusCode).toEqual(201);
+    return <string>post.headers["location"];
+  };
+
+  test("DELETE of an existing session returns 200 and removes the viewer", async () => {
+    const location = await createSession();
+    const viewerId = location.split("/").pop();
+    const viewer = await adapter.getViewerForChannel("abc", viewerId);
+    expect(viewer).toBeDefined();
+
+    const response = await app.inject({ method: "DELETE", url: location });
+    expect(response.statusCode).toEqual(200);
+    expect(viewer.destroy).toHaveBeenCalledTimes(1);
+    expect(await adapter.getViewerForChannel("abc", viewerId)).toBeUndefined();
+    expect(channelManager.getLocalViewers("abc")).toHaveLength(0);
+  });
+
+  test("DELETE for an unknown viewer returns 404", async () => {
+    await createSession();
+    const response = await app.inject({
+      method: "DELETE",
+      url: "/whep/channel/abc/no-such-viewer",
+    });
+    expect(response.statusCode).toEqual(404);
+    expect(channelManager.getLocalViewers("abc")).toHaveLength(1);
+  });
+
+  test("DELETE for an unknown channel returns 404", async () => {
+    const response = await app.inject({
+      method: "DELETE",
+      url: "/whep/channel/no-such-channel/viewer-uuid",
+    });
+    expect(response.statusCode).toEqual(404);
+  });
+
+  test("second DELETE of the same session returns 404", async () => {
+    const location = await createSession();
+    expect(
+      (await app.inject({ method: "DELETE", url: location })).statusCode,
+    ).toEqual(200);
+    expect(
+      (await app.inject({ method: "DELETE", url: location })).statusCode,
+    ).toEqual(404);
+  });
+
+  test("PATCH after DELETE returns 404", async () => {
+    const location = await createSession();
+    await app.inject({ method: "DELETE", url: location });
+    const response = await app.inject({
+      method: "PATCH",
+      url: location,
+      headers: { "content-type": "application/sdp" },
+      payload: "answer-sdp",
+    });
+    expect(response.statusCode).toEqual(404);
+    expect(sfuProtocol.configureEndpoint).not.toHaveBeenCalled();
+  });
+
+  test("OPTIONS on the session URL advertises DELETE in Allow", async () => {
+    const location = await createSession();
+    const response = await app.inject({ method: "OPTIONS", url: location });
+    expect(response.statusCode).toEqual(204);
+    expect(String(response.headers["allow"])).toMatch(/\bDELETE\b/);
+    expect(String(response.headers["allow"])).toMatch(/\bPATCH\b/);
+  });
+
+  test("CORS preflight for DELETE on the session URL succeeds", async () => {
+    const location = await createSession();
+    const response = await app.inject({
+      method: "OPTIONS",
+      url: location,
+      headers: {
+        origin: "https://player.example",
+        "access-control-request-method": "DELETE",
+      },
+    });
+    expect(response.statusCode).toBeLessThan(300);
+    expect(response.headers["access-control-allow-origin"]).toBeDefined();
+    expect(String(response.headers["access-control-allow-methods"])).toMatch(
+      /\bDELETE\b/,
+    );
+    expect(String(response.headers["allow"])).toMatch(/\bDELETE\b/);
+  });
+
+  test("removing the channel via the management API destroys its viewers", async () => {
+    const mgmt = fastify({ ignoreTrailingSlash: true });
+    mgmt.register(managementApi, { prefix: "/api", channelManager });
+    try {
+      const location = await createSession();
+      const viewerId = location.split("/").pop();
+      const viewer = await adapter.getViewerForChannel("abc", viewerId);
+
+      const response = await mgmt.inject({
+        method: "DELETE",
+        url: "/api/channel/abc",
+      });
+      expect(response.statusCode).toEqual(204);
+      expect(viewer.destroy).toHaveBeenCalledTimes(1);
+      expect(await channelManager.getChannel("abc")).toBeUndefined();
+      expect(
+        (await app.inject({ method: "DELETE", url: location })).statusCode,
+      ).toEqual(404);
+    } finally {
+      mgmt.close();
     }
   });
 });
