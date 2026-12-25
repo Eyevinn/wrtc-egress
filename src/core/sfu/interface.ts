@@ -79,7 +79,8 @@ export interface SfuEndpointDescription {
 export interface SfuProtocol {
   log(...args: any[]);
   allocateEndpoint(conferenceId: string, 
-    endpointId: string, audio: boolean, video: boolean, data: boolean): Promise<SfuEndpointDescription>;
+    endpointId: string, audio: boolean, video: boolean, data: boolean,
+    iceControlling: boolean): Promise<SfuEndpointDescription>;
   configureEndpoint(conferenceId: string, endpointId: string, 
     endpointDescription: SfuEndpointDescription): Promise<void>;
 

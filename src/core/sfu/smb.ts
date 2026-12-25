@@ -49,12 +49,13 @@ export class SmbProtocol implements SfuProtocol {
     endpointId: string,
     audio: boolean,
     video: boolean,
-    data: boolean): Promise<SmbEndpointDescription> {
+    data: boolean,
+    iceControlling: boolean): Promise<SmbEndpointDescription> {
 
     let request = {
       "action": "allocate",
       "bundle-transport": {
-        "ice-controlling": true,
+        "ice-controlling": iceControlling,
         "ice": true,
         "dtls": true
       }
