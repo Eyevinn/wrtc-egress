@@ -2,6 +2,11 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { WHEPEndpoint } from "../whep";
 import { WhepViewer } from "./viewer";
 import { iceServersToLinkHeaders } from "./iceServerLinks";
+import {
+  ServerSentEventsManager,
+  WHEP_SSE_LINK_REL,
+  parseEventSubscription,
+} from "./serverSentEvents";
 
 type Request = FastifyRequest<{
   Params: {
@@ -61,8 +66,26 @@ export function getSessionPath(
   );
 }
 
+/**
+ * Link header value advertising a session's server-sent event stream
+ * (draft-murillo-whep-02 sec. 4.6.1, Figure 5). The target is the session path
+ * plus `/sse`, origin-relative like the session Location (RFC 8288 sec. 3.1:
+ * resolved against the request URI).
+ */
+export function getServerSentEventsLink(
+  prefix: string,
+  channelId: string,
+  viewerId: string,
+): string {
+  return `<${getSessionPath(prefix, channelId, viewerId)}/sse>; rel="${WHEP_SSE_LINK_REL}"`;
+}
+
 export default function (fastify: FastifyInstance, opts: any, done) {
   const adapter: WHEPEndpoint = opts.adapter;
+  // Only set when EgressEndpointOptions.enableServerSentEvents is on; the /sse
+  // routes are not registered otherwise, so they answer 404.
+  const sse: ServerSentEventsManager | undefined =
+    adapter?.getServerSentEvents?.();
 
   fastify.addContentTypeParser(
     "application/sdp",
@@ -123,6 +146,8 @@ export default function (fastify: FastifyInstance, opts: any, done) {
             .catch((err) => console.error(err));
         });
         viewer.on("disconnect", () => {
+          // Fired by viewer.destroy(): session DELETE or channel removal.
+          sse?.close(channelId, viewer.getId());
           adapter
             .removeViewerFromChannel(channelId, viewer)
             .catch((err) => console.error(err));
@@ -133,6 +158,11 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         // RFC 9725 sec. 4.6: one Link header per STUN/TURN server URL, only
         // in the 201 response (never on OPTIONS / CORS preflight).
         const links = iceServersToLinkHeaders(adapter.getIceServers());
+        if (sse) {
+          links.push(
+            getServerSentEventsLink(fastify.prefix, channelId, viewer.getId()),
+          );
+        }
         if (links.length > 0) {
           reply.header("Link", links);
         }
@@ -256,6 +286,10 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     },
   );
 
+  if (sse) {
+    registerServerSentEventRoutes(fastify, adapter, sse);
+  }
+
   fastify.get(
     "/channel",
     {},
@@ -278,4 +312,111 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     },
   );
   done();
+}
+
+type SseRequest = FastifyRequest<{
+  Params: {
+    channelId: string;
+    viewerId: string;
+  };
+  Body: unknown;
+}>;
+
+function registerServerSentEventRoutes(
+  fastify: FastifyInstance,
+  adapter: WHEPEndpoint,
+  sse: ServerSentEventsManager,
+) {
+  // draft-murillo-whep-02 sec. 4.6.1, Figure 6: the player POSTs a JSON array
+  // of event types and gets the event stream URL in Location.
+  fastify.post(
+    "/channel/:channelId/:viewerId/sse",
+    {},
+    async (request: SseRequest, reply: FastifyReply) => {
+      try {
+        const { channelId, viewerId } = request.params;
+        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
+        if (!viewer) {
+          reply.code(404).send();
+          return;
+        }
+        const types = parseEventSubscription(request.body);
+        if (!types) {
+          reply
+            .code(400)
+            .send(
+              "Expected a JSON array of event types, supported: viewercount, active, inactive",
+            );
+          return;
+        }
+        sse.subscribe(channelId, viewerId, types);
+        reply
+          .code(201)
+          .header(
+            "Location",
+            getSessionPath(fastify.prefix, channelId, viewerId) +
+              "/sse/event-stream",
+          )
+          .send();
+      } catch (e) {
+        console.error(e);
+        reply
+          .code(500)
+          .send("Exception thrown when creating the event stream");
+      }
+    },
+  );
+
+  fastify.get(
+    "/channel/:channelId/:viewerId/sse/event-stream",
+    {},
+    async (request: SseRequest, reply: FastifyReply) => {
+      try {
+        const { channelId, viewerId } = request.params;
+        const stream = sse.get(channelId, viewerId);
+        if (!stream) {
+          reply.code(404).send();
+          return;
+        }
+        if (!(await adapter.getViewerForChannel(channelId, viewerId))) {
+          sse.close(channelId, viewerId);
+          reply.code(404).send();
+          return;
+        }
+        // Write the stream on the raw response; keep headers already set on
+        // the reply (CORS) and keep the connection open.
+        reply.hijack();
+        const res = reply.raw;
+        res.writeHead(200, {
+          ...(reply.getHeaders() as Record<string, any>),
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        res.flushHeaders();
+        stream.attach(res);
+      } catch (e) {
+        console.error(e);
+        if (!reply.raw.headersSent) {
+          reply.raw.statusCode = 500;
+          reply.raw.end("Exception thrown when opening the event stream");
+        }
+      }
+    },
+  );
+
+  // draft-murillo-whep-02 sec. 4.6.1: DELETE destroys the event stream; later
+  // GETs on it get 404.
+  fastify.delete(
+    "/channel/:channelId/:viewerId/sse/event-stream",
+    {},
+    async (request: SseRequest, reply: FastifyReply) => {
+      const { channelId, viewerId } = request.params;
+      if (!sse.close(channelId, viewerId)) {
+        reply.code(404).send();
+        return;
+      }
+      reply.code(200).send();
+    },
+  );
 }

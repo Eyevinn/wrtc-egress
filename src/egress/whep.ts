@@ -5,15 +5,33 @@ import { WhepViewer } from "./whep/viewer";
 import SfuProtocolFactory from "../core/sfu/protocolFactory";
 import { SfuProtocol } from "../core/sfu/interface";
 import { MediaStreamsInfo } from "../core/mediaStreamsInfo";
+import { ServerSentEventsManager } from "./whep/serverSentEvents";
 
 export class WHEPEndpoint extends BaseAdapter {
   private sfuProtocol: SfuProtocol;
+  private serverSentEvents?: ServerSentEventsManager;
 
   constructor(opts: EgressEndpointOptions ) {
     super(opts);
 
+    if (this.opts.enableServerSentEvents) {
+      this.serverSentEvents = new ServerSentEventsManager();
+      this.server.addHook("onClose", (_instance, done) => {
+        this.serverSentEvents?.closeAll();
+        done();
+      });
+    }
+
     this.server.register(api, { prefix: this.opts.prefix, adapter: this });
     this.sfuProtocol = SfuProtocolFactory(this.opts.sfuAdapter, this.opts.sfuOptions);
+  }
+
+  /**
+   * Registry of the viewers' server-sent event streams, or undefined when
+   * enableServerSentEvents is off. Event producers emit through it.
+   */
+  getServerSentEvents(): ServerSentEventsManager | undefined {
+    return this.serverSentEvents;
   }
 
   createViewer(channelId: string, resourceId: string, mediaStreams: MediaStreamsInfo): WhepViewer {
