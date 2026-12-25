@@ -2,6 +2,13 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { WHEPEndpoint } from "../whep";
 import { WhepViewer } from "./viewer";
 import { iceServersToLinkHeaders } from "./iceServerLinks";
+import {
+  ViewerParams,
+  ViewerRouting,
+  findLocalViewer,
+  getPathInstanceId,
+  getViewerResourceSuffix,
+} from "../viewerRouting";
 
 type Request = FastifyRequest<{
   Params: {
@@ -18,18 +25,12 @@ type PutRequest = FastifyRequest<{
 }>;
 
 type PatchRequest = FastifyRequest<{
-  Params: {
-    channelId: string;
-    viewerId: string;
-  };
+  Params: ViewerParams;
   Body: string;
 }>;
 
 type DeleteRequest = FastifyRequest<{
-  Params: {
-    channelId: string;
-    viewerId: string;
-  };
+  Params: ViewerParams;
 }>;
 
 type PostRequest = FastifyRequest<{
@@ -40,7 +41,8 @@ type PostRequest = FastifyRequest<{
 }>;
 
 /**
- * Origin-relative path of a WHEP session resource, e.g. `/whep/channel/abc/<viewerId>`.
+ * Origin-relative path of a WHEP session resource, e.g. `/whep/channel/abc/<viewerId>`,
+ * or `/whep/channel/abc/<instanceId>/<viewerId>` when an instance id is given.
  *
  * Used as the `Location` of a created session. A relative reference (RFC 9110 §10.2.2)
  * is resolved by the client against the request URI, so it stays valid behind a
@@ -50,19 +52,15 @@ export function getSessionPath(
   prefix: string,
   channelId: string,
   viewerId: string,
+  instanceId?: string,
 ): string {
   const base = (prefix || "").replace(/\/+$/, "");
-  return (
-    base +
-    "/channel/" +
-    encodeURIComponent(channelId) +
-    "/" +
-    encodeURIComponent(viewerId)
-  );
+  return base + getViewerResourceSuffix(channelId, viewerId, instanceId);
 }
 
 export default function (fastify: FastifyInstance, opts: any, done) {
   const adapter: WHEPEndpoint = opts.adapter;
+  const routing: ViewerRouting | undefined = opts.routing;
 
   fastify.addContentTypeParser(
     "application/sdp",
@@ -115,7 +113,11 @@ export default function (fastify: FastifyInstance, opts: any, done) {
 
         const resourceId = await adapter.getResourceIdForChannel(channelId);
         const mediaStreams = await adapter.getMediaStreamsForChannel(channelId);
-        const viewer = adapter.createViewer(channelId, resourceId, mediaStreams);
+        const viewer = adapter.createViewer(
+          channelId,
+          resourceId,
+          mediaStreams,
+        );
 
         viewer.on("connect", () => {
           adapter
@@ -145,6 +147,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
               fastify.prefix,
               channelId,
               viewer.getId(),
+              getPathInstanceId(routing),
             ),
           })
           .send(responseBody);
@@ -158,103 +161,110 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     },
   );
 
-  fastify.options(
+  // Viewer session resources. Both path shapes are always served: the
+  // single-instance shape, and the shape carrying the id of the instance that
+  // holds the viewer (see ../viewerRouting.ts).
+  const viewerPaths = [
     "/channel/:channelId/:viewerId",
-    {},
-    async (request: PatchRequest, reply: FastifyReply) => {
+    "/channel/:channelId/:instanceId/:viewerId",
+  ];
+
+  const handleOptions = async (request: PatchRequest, reply: FastifyReply) => {
+    const channelId = request.params.channelId;
+    const viewerId = request.params.viewerId;
+
+    console.log(`channelId ${channelId}, viewerId ${viewerId}`);
+
+    try {
+      reply.headers({
+        Accept: ["application/sdp"],
+        Allow: ["PATCH", "DELETE"],
+      });
+      reply.code(204).send();
+    } catch (e) {
+      console.error(e);
+      const err = new Error(
+        "Exception thrown see server logs for more details",
+      );
+      reply.code(500).send(err.message);
+    }
+  };
+
+  const handlePatch = async (request: PatchRequest, reply: FastifyReply) => {
+    try {
+      if (
+        request.headers["content-type"] === "application/trickle-ice-sdpfrag"
+      ) {
+        reply.code(405).send();
+        return;
+      }
+
       const channelId = request.params.channelId;
       const viewerId = request.params.viewerId;
 
       console.log(`channelId ${channelId}, viewerId ${viewerId}`);
 
-      try {
-        reply.headers({
-          Accept: ["application/sdp"],
-          Allow: ["PATCH", "DELETE"],
-        });
-        reply.code(204).send();
-      } catch (e) {
-        console.error(e);
-        const err = new Error(
-          "Exception thrown see server logs for more details",
-        );
-        reply.code(500).send(err.message);
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "PATCH",
+      );
+      if (!viewer) {
+        reply.code(404).send();
+        return;
       }
-    },
-  );
 
-  fastify.patch(
-    "/channel/:channelId/:viewerId",
-    {},
-    async (request: PatchRequest, reply: FastifyReply) => {
-      try {
-        if (
-          request.headers["content-type"] === "application/trickle-ice-sdpfrag"
-        ) {
-          reply.code(405).send();
-          return;
-        }
-
-        const channelId = request.params.channelId;
-        const viewerId = request.params.viewerId;
-
-        console.log(`channelId ${channelId}, viewerId ${viewerId}`);
-
-        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
-        if (!viewer) {
-          console.error(
-            `channelId ${channelId}, viewerId ${viewerId} not found`,
-          );
-          reply.code(404).send();
-          return;
-        }
-
-        await adapter.touchChannel(channelId);
-        await viewer.handleAnswerRequest(request.body);
-        reply.code(204).send();
-      } catch (e) {
-        console.error(e);
-        const err = new Error(
-          "Exception thrown when handling answer from WHEP client",
-        );
-        reply.code(500).send(err.message);
-      }
-    },
-  );
+      await adapter.touchChannel(channelId);
+      await viewer.handleAnswerRequest(request.body);
+      reply.code(204).send();
+    } catch (e) {
+      console.error(e);
+      const err = new Error(
+        "Exception thrown when handling answer from WHEP client",
+      );
+      reply.code(500).send(err.message);
+    }
+  };
 
   // draft-ietf-wish-whep-05 sec. 4.4: a WHEP player terminates a session with an
   // HTTP DELETE to the session URL returned in the Location header of the POST.
-  fastify.delete(
-    "/channel/:channelId/:viewerId",
-    {},
-    async (request: DeleteRequest, reply: FastifyReply) => {
-      try {
-        const channelId = request.params.channelId;
-        const viewerId = request.params.viewerId;
-
-        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
-        if (!viewer) {
-          console.error(
-            `channelId ${channelId}, viewerId ${viewerId} not found`,
-          );
-          reply.code(404).send();
-          return;
-        }
-
-        console.log(`Terminating session channelId ${channelId}, viewerId ${viewerId}`);
-        // destroy() emits "disconnect", whose handler (registered on POST)
-        // removes the viewer from the channel.
-        viewer.destroy();
-        reply.code(200).send();
-      } catch (e) {
-        console.error(e);
-        const err = new Error(
-          "Exception thrown when terminating WHEP session, see server logs for more details",
-        );
-        reply.code(500).send(err.message);
+  const handleDelete = async (request: DeleteRequest, reply: FastifyReply) => {
+    try {
+      const channelId = request.params.channelId;
+      const viewerId = request.params.viewerId;
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "DELETE",
+      );
+      if (!viewer) {
+        reply.code(404).send();
+        return;
       }
-    },
-  );
+
+      console.log(
+        `Terminating session channelId ${channelId}, viewerId ${viewerId}`,
+      );
+      // destroy() emits "disconnect", whose handler (registered on POST)
+      // removes the viewer from the channel.
+      viewer.destroy();
+      reply.code(200).send();
+    } catch (e) {
+      console.error(e);
+      const err = new Error(
+        "Exception thrown when terminating WHEP session, see server logs for more details",
+      );
+      reply.code(500).send(err.message);
+    }
+  };
+
+  for (const path of viewerPaths) {
+    fastify.options(path, {}, handleOptions);
+    fastify.patch(path, {}, handlePatch);
+    fastify.delete(path, {}, handleDelete);
+  }
 
   fastify.get(
     "/channel",

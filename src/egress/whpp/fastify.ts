@@ -2,6 +2,13 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { WHPPEndpoint } from "../whpp";
 import { WhppAnswerRequest } from "./requests";
 import { WhppViewer } from "./viewer";
+import {
+  ViewerParams,
+  ViewerRouting,
+  findLocalViewer,
+  getPathInstanceId,
+  getViewerResourceSuffix,
+} from "../viewerRouting";
 
 type Request = FastifyRequest<{
   Params: {
@@ -10,18 +17,12 @@ type Request = FastifyRequest<{
 }>;
 
 type PutRequest = FastifyRequest<{
-  Params: {
-    channelId: string;
-    viewerId: string;
-  };
+  Params: ViewerParams;
   Body: WhppAnswerRequest;
 }>;
 
 type PatchRequest = FastifyRequest<{
-  Params: {
-    channelId: string;
-    viewerId: string;
-  };
+  Params: ViewerParams;
   Body: WhppAnswerRequest;
 }>;
 
@@ -34,6 +35,7 @@ type PostRequest = FastifyRequest<{
 
 export default function (fastify: FastifyInstance, opts: any, done) {
   const adapter: WHPPEndpoint = opts.adapter;
+  const routing: ViewerRouting | undefined = opts.routing;
 
   fastify.addContentTypeParser(
     "application/whpp+json",
@@ -77,7 +79,11 @@ export default function (fastify: FastifyInstance, opts: any, done) {
 
         const resourceId = await adapter.getResourceIdForChannel(channelId);
         const mediaStreams = await adapter.getMediaStreamsForChannel(channelId);
-        const viewer = adapter.createViewer(channelId, resourceId, mediaStreams);
+        const viewer = adapter.createViewer(
+          channelId,
+          resourceId,
+          mediaStreams,
+        );
 
         viewer.on("connect", () => {
           adapter
@@ -98,10 +104,11 @@ export default function (fastify: FastifyInstance, opts: any, done) {
             "Content-type": "application/whpp+json",
             Location:
               adapter.getBaseUrl() +
-              "/channel/" +
-              channelId +
-              "/" +
-              viewer.getId(),
+              getViewerResourceSuffix(
+                channelId,
+                viewer.getId(),
+                getPathInstanceId(routing),
+              ),
           })
           .send(responseBody);
       } catch (e) {
@@ -114,102 +121,118 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     },
   );
 
-  fastify.options(
+  // Viewer resources. Both path shapes are always served: the single-instance
+  // shape, and the shape carrying the id of the instance that holds the viewer
+  // (see ../viewerRouting.ts).
+  const viewerPaths = [
     "/channel/:channelId/:viewerId",
-    {},
-    async (request: PatchRequest, reply: FastifyReply) => {
+    "/channel/:channelId/:instanceId/:viewerId",
+  ];
+
+  const handleOptions = async (request: PatchRequest, reply: FastifyReply) => {
+    const channelId = request.params.channelId;
+    const viewerId = request.params.viewerId;
+
+    console.log(`channelId ${channelId}, viewerId ${viewerId}`);
+
+    try {
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "OPTIONS",
+      );
+      if (!viewer) {
+        reply.code(404).send();
+        return;
+      }
+
+      let allowedMethods = ["PUT"];
+      if (viewer.supportIceTrickle()) {
+        allowedMethods.push("PATCH");
+      }
+
+      reply.headers({
+        Accept: ["application/json", "application/whpp+json"],
+        Allow: allowedMethods,
+      });
+      reply.code(204).send();
+    } catch (e) {
+      console.error(e);
+      const err = new Error(
+        "Exception thrown see server logs for more details",
+      );
+      reply.code(500).send(err.message);
+    }
+  };
+
+  const handlePut = async (request: PutRequest, reply: FastifyReply) => {
+    try {
       const channelId = request.params.channelId;
       const viewerId = request.params.viewerId;
 
       console.log(`channelId ${channelId}, viewerId ${viewerId}`);
 
-      try {
-        let allowedMethods = ["PUT"];
-        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
-        if (viewer.supportIceTrickle()) {
-          allowedMethods.push("PATCH");
-        }
-
-        reply.headers({
-          Accept: ["application/json", "application/whpp+json"],
-          Allow: allowedMethods,
-        });
-        reply.code(204).send();
-      } catch (e) {
-        console.error(e);
-        const err = new Error(
-          "Exception thrown see server logs for more details",
-        );
-        reply.code(500).send(err.message);
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "PUT",
+      );
+      if (!viewer) {
+        reply.code(404).send();
+        return;
       }
-    },
-  );
 
-  fastify.put(
-    "/channel/:channelId/:viewerId",
-    {},
-    async (request: PutRequest, reply: FastifyReply) => {
-      try {
-        const channelId = request.params.channelId;
-        const viewerId = request.params.viewerId;
+      await adapter.touchChannel(channelId);
+      await viewer.handleAnswerRequest(request.body);
+      reply.code(204).send();
+    } catch (e) {
+      console.error(e);
+      const err = new Error(
+        "Exception thrown when handling answer from WHPP client",
+      );
+      reply.code(500).send(err.message);
+    }
+  };
 
-        console.log(`channelId ${channelId}, viewerId ${viewerId}`);
+  const handlePatch = async (request: PatchRequest, reply: FastifyReply) => {
+    try {
+      const channelId = request.params.channelId;
+      const viewerId = request.params.viewerId;
 
-        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
-        if (!viewer) {
-          console.error(
-            `channelId ${channelId}, viewerId ${viewerId} not found`,
-          );
-          reply.code(404).send();
-          return;
-        }
+      console.log(`channelId ${channelId}, viewerId ${viewerId}`);
 
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "PATCH",
+      );
+      if (!viewer) {
+        reply.code(404).send();
+        return;
+      }
+
+      if (viewer.supportIceTrickle()) {
         await adapter.touchChannel(channelId);
-        await viewer.handleAnswerRequest(request.body);
+        await viewer.handleIceCandidateRequest(request.body);
         reply.code(204).send();
-      } catch (e) {
-        console.error(e);
-        const err = new Error(
-          "Exception thrown when handling answer from WHPP client",
-        );
-        reply.code(500).send(err.message);
+      } else {
+        reply.code(405).send();
       }
-    },
-  );
+    } catch (e) {
+      console.error(e);
+      const err = new Error("Exception thrown when handling ICE candidate");
+      reply.code(500).send(err.message);
+    }
+  };
 
-  fastify.patch(
-    "/channel/:channelId/:viewerId",
-    {},
-    async (request: PatchRequest, reply: FastifyReply) => {
-      try {
-        const channelId = request.params.channelId;
-        const viewerId = request.params.viewerId;
-
-        console.log(`channelId ${channelId}, viewerId ${viewerId}`);
-
-        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
-        if (!viewer) {
-          console.error(
-            `channelId ${channelId}, viewerId ${viewerId} not found`,
-          );
-          reply.code(404).send();
-          return;
-        }
-
-        if (viewer.supportIceTrickle()) {
-          await adapter.touchChannel(channelId);
-          await viewer.handleIceCandidateRequest(request.body);
-          reply.code(204).send();
-        } else {
-          reply.code(405).send();
-        }
-      } catch (e) {
-        console.error(e);
-        const err = new Error("Exception thrown when handling ICE candidate");
-        reply.code(500).send(err.message);
-      }
-    },
-  );
+  for (const path of viewerPaths) {
+    fastify.options(path, {}, handleOptions);
+    fastify.put(path, {}, handlePut);
+    fastify.patch(path, {}, handlePatch);
+  }
 
   fastify.get(
     "/channel",

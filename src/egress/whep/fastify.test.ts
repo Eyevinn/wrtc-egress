@@ -115,6 +115,171 @@ describe("WHEP session Location", () => {
   });
 });
 
+describe("WHEP viewer routing by instance id", () => {
+  let app;
+  let adapter;
+  let viewer;
+  let warnSpy;
+
+  const makeApp = (routing?) => {
+    app = fastify({ ignoreTrailingSlash: true });
+    app.register(api, { prefix: "/whep", adapter, routing });
+  };
+
+  const post = () =>
+    app.inject({
+      method: "POST",
+      url: "/whep/channel/abc",
+      headers: { "content-type": "application/sdp" },
+      payload: "",
+    });
+
+  const loggedEvents = () =>
+    warnSpy.mock.calls
+      .map((args) => {
+        try {
+          return JSON.parse(args[0]);
+        } catch {
+          return undefined;
+        }
+      })
+      .filter((entry) => entry && entry.event === "viewer_not_local");
+
+  beforeEach(() => {
+    warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    jest.spyOn(console, "log").mockImplementation(() => undefined);
+    // Like the real WhepViewer (#50), destroy() emits "disconnect", whose
+    // handler registered on POST removes the viewer from the channel.
+    const handlers: Record<string, () => void> = {};
+    viewer = {
+      on: jest.fn((event: string, handler: () => void) => {
+        handlers[event] = handler;
+      }),
+      getId: () => "viewer-uuid",
+      generateOfferResponse: jest.fn().mockResolvedValue("v=0\r\n"),
+      handleAnswerRequest: jest.fn().mockResolvedValue(undefined),
+      destroy: jest.fn(() => handlers["disconnect"]?.()),
+    };
+    adapter = {
+      getResourceIdForChannel: () => "resource-1",
+      getMediaStreamsForChannel: () => ({}),
+      createViewer: jest.fn(() => viewer),
+      addViewerToChannel: jest.fn(),
+      removeViewerFromChannel: jest.fn().mockResolvedValue(undefined),
+      getViewerForChannel: jest.fn((channelId, viewerId) =>
+        channelId === "abc" && viewerId === "viewer-uuid" ? viewer : undefined,
+      ),
+      touchChannel: jest.fn(),
+      getIceServers: () => [],
+    };
+  });
+
+  afterEach(() => {
+    app.close();
+    jest.restoreAllMocks();
+  });
+
+  test("without a configured instance id the Location keeps the single-instance shape", async () => {
+    makeApp({ instanceId: "random-startup-id", inPath: false });
+    const response = await post();
+    expect(response.statusCode).toEqual(201);
+    expect(response.headers["location"]).toEqual(
+      "/whep/channel/abc/viewer-uuid",
+    );
+  });
+
+  test("with a configured instance id the Location contains it", async () => {
+    makeApp({ instanceId: "edge-1", inPath: true });
+    const response = await post();
+    expect(response.statusCode).toEqual(201);
+    expect(response.headers["location"]).toEqual(
+      "/whep/channel/abc/edge-1/viewer-uuid",
+    );
+  });
+
+  test("PATCH and DELETE on the instance-id Location are served by the owning instance", async () => {
+    makeApp({ instanceId: "edge-1", inPath: true });
+    const location = <string>(await post()).headers["location"];
+
+    const patch = await app.inject({
+      method: "PATCH",
+      url: location,
+      headers: { "content-type": "application/sdp" },
+      payload: "answer-sdp",
+    });
+    expect(patch.statusCode).toEqual(204);
+    expect(viewer.handleAnswerRequest).toHaveBeenCalledWith("answer-sdp");
+
+    const del = await app.inject({ method: "DELETE", url: location });
+    expect(del.statusCode).toEqual(200);
+    expect(viewer.destroy).toHaveBeenCalled();
+    expect(adapter.removeViewerFromChannel).toHaveBeenCalledWith("abc", viewer);
+    expect(loggedEvents()).toEqual([]);
+  });
+
+  test("DELETE on the single-instance Location ends the session", async () => {
+    makeApp({ instanceId: "random-startup-id", inPath: false });
+    const location = <string>(await post()).headers["location"];
+    const del = await app.inject({ method: "DELETE", url: location });
+    expect(del.statusCode).toEqual(200);
+    expect(adapter.removeViewerFromChannel).toHaveBeenCalledWith("abc", viewer);
+  });
+
+  test.each(["PATCH", "DELETE"])(
+    "%s naming another instance returns 404 and logs viewer_not_local",
+    async (method) => {
+      makeApp({ instanceId: "edge-1", inPath: true });
+      const response = await app.inject({
+        method,
+        url: "/whep/channel/abc/edge-2/viewer-uuid",
+        headers: { "content-type": "application/sdp" },
+        payload: "answer-sdp",
+      });
+      expect(response.statusCode).toEqual(404);
+      expect(viewer.handleAnswerRequest).not.toHaveBeenCalled();
+      expect(viewer.destroy).not.toHaveBeenCalled();
+      expect(loggedEvents()).toEqual([
+        expect.objectContaining({
+          event: "viewer_not_local",
+          method,
+          channelId: "abc",
+          viewerId: "viewer-uuid",
+          instanceId: "edge-1",
+          requestedInstanceId: "edge-2",
+        }),
+      ]);
+    },
+  );
+
+  test.each([
+    ["PATCH", "/whep/channel/abc/unknown-viewer"],
+    ["DELETE", "/whep/channel/abc/unknown-viewer"],
+    ["PATCH", "/whep/channel/abc/edge-1/unknown-viewer"],
+    ["DELETE", "/whep/channel/abc/edge-1/unknown-viewer"],
+  ])(
+    "%s %s for an unknown viewer returns 404 and logs viewer_not_local",
+    async (method, url) => {
+      makeApp({ instanceId: "edge-1", inPath: true });
+      const response = await app.inject({
+        method,
+        url,
+        headers: { "content-type": "application/sdp" },
+        payload: "answer-sdp",
+      });
+      expect(response.statusCode).toEqual(404);
+      expect(loggedEvents()).toEqual([
+        expect.objectContaining({
+          event: "viewer_not_local",
+          method,
+          channelId: "abc",
+          viewerId: "unknown-viewer",
+          instanceId: "edge-1",
+        }),
+      ]);
+    },
+  );
+});
+
 describe("WHEP ICE server Link headers", () => {
   let app;
   let iceServers;
@@ -195,6 +360,12 @@ describe("getSessionPath", () => {
     expect(getSessionPath("", "abc", "uuid")).toEqual("/channel/abc/uuid");
     expect(getSessionPath("/whep/", "abc", "uuid")).toEqual(
       "/whep/channel/abc/uuid",
+    );
+  });
+
+  test("inserts an instance id segment when given", () => {
+    expect(getSessionPath("/whep", "abc", "uuid", "edge 1")).toEqual(
+      "/whep/channel/abc/edge%201/uuid",
     );
   });
 
