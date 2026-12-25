@@ -75,6 +75,47 @@ Link: <turn:turn.example.net:3478?transport=udp>; rel="ice-server"; username="us
 `Link` header is exposed through CORS so browser clients can read it. It is not sent on `OPTIONS`
 responses.
 
+### WHEP server-sent events (opt-in, non-standard)
+
+Set `enableServerSentEvents: true` (default `false`) to give each WHEP viewer session a
+server-sent event stream. This follows the expired individual draft
+[draft-murillo-whep-02 Section 4.6.1](https://datatracker.ietf.org/doc/html/draft-murillo-whep-02#section-4.6.1)
+("Server Sent Events extension"). It is **not** part of
+[draft-ietf-wish-whep-05](https://datatracker.ietf.org/doc/draft-ietf-wish-whep/), whose
+Section 4.10 only keeps the generic protocol-extension mechanism and mentions server-sent events as
+a non-normative example. The `rel` below is not a URN registered at IANA. It is the value from
+draft-murillo-whep-02 Figure 5, exported as `WHEP_SSE_LINK_REL`.
+
+```javascript
+const endpoint = new WHEPEndpoint({
+  // ...
+  prefix: "/whep",
+  enableServerSentEvents: true,
+});
+```
+
+When enabled, the `201 Created` reply to `POST /whep/channel/:channelId` also carries:
+
+```
+Link: </whep/channel/:channelId/:viewerId/sse>; rel="urn:ietf:params:whep:ext:core:server-sent-events"
+```
+
+The URL is origin-relative, like the session `Location`, and is resolved against the request URL.
+
+| Resource | Method | Description |
+| -------- | ------ | ----------- |
+| `.../:viewerId/sse` | POST | Body: JSON array of event types (`Content-Type: application/json`). Unknown types are ignored. Replies `201` with `Location: .../:viewerId/sse/event-stream`, `400` if the body is malformed or has no supported type, `404` for an unknown viewer. |
+| `.../:viewerId/sse/event-stream` | GET | Opens the stream (`200`, `Content-Type: text/event-stream`). Each message is `event: <type>` and `data: <JSON>` on one line each. A `: keepalive` comment is sent every 15 s. |
+| `.../:viewerId/sse/event-stream` | DELETE | Closes the stream (`200`). Later GETs reply `404`. |
+
+Supported event types: `viewercount`, `active`, `inactive`. Only the types a player subscribed to
+are sent to it. The stream is also closed when the viewer session is deleted or its channel is
+removed. This release provides the transport only: the endpoint does not produce these events yet.
+Applications can push events through `endpoint.getServerSentEvents()`
+(`emitViewerEvent(channelId, viewerId, type, data)` or `emitChannelEvent(channelId, type, data)`).
+
+With the option off, no `Link` header is added and the `/sse` routes reply `404`.
+
 ## SDP offer layout (WHEP/WHPP)
 
 The library currently answers only with a server-generated offer: the player sends a POST with an empty body, and the server responds with an SDP offer. With WHEP the player then sends its SDP answer with a PATCH to the session resource (WHPP uses PUT). A WHEP POST that carries an SDP offer from the player is rejected with 400.

@@ -22,6 +22,12 @@ export interface EgressEndpointOptions {
    * idle channels after CHANNEL_IDLE_TTL_MS (default 900000 ms).
    */
   channelStore?: ChannelStore;
+  /**
+   * WHEP only. Advertise and serve a server-sent event stream per viewer
+   * session (draft-murillo-whep-02 sec. 4.6.1; not part of
+   * draft-ietf-wish-whep-05). Default false.
+   */
+  enableServerSentEvents?: boolean;
 }
 
 export interface EgressEndpoint {
