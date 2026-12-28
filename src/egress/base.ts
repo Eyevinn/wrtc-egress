@@ -7,6 +7,8 @@ import { InMemoryChannelStore } from "../core/channelStore";
 import { sharedChannelStoreFromEnv } from "../core/store/sharedChannelStore";
 import { Viewer } from "../core/interface";
 import { MediaStreamsInfo } from "../core/mediaStreamsInfo";
+import { ViewerRouting } from "./viewerRouting";
+import { randomUUID } from "node:crypto";
 
 export const CORS_OPTIONS = {
   exposedHeaders: ["Location", "Accept", "Allow", "Accept-POST", "Link"],
@@ -19,6 +21,7 @@ export class BaseAdapter implements EgressEndpoint {
   protected opts: EgressEndpointOptions;
   protected server: FastifyInstance;
   protected channelManager: ChannelManager;
+  protected viewerRouting: ViewerRouting;
 
   constructor(opts: EgressEndpointOptions) {
     this.opts = opts;
@@ -28,6 +31,9 @@ export class BaseAdapter implements EgressEndpoint {
     this.opts.useHttps = !!this.opts.useHttps;
     this.opts.hostname = this.opts.hostname;
     this.opts.iceServers = this.opts.iceServers || [];
+    this.viewerRouting = this.opts.instanceId
+      ? { instanceId: this.opts.instanceId, inPath: true }
+      : { instanceId: randomUUID(), inPath: false };
 
     this.channelManager = new ChannelManager(
       this.opts.channelStore ||
@@ -73,6 +79,10 @@ export class BaseAdapter implements EgressEndpoint {
           this.log(`Playback endpoint at ${address + this.opts.prefix}`);
           this.log(`Channel management endpoint at ${address + "/api/docs"}`);
           this.log(`Base URL: ${this.getBaseUrl()}`);
+          this.log(
+            `Instance id: ${this.viewerRouting.instanceId}` +
+              (this.viewerRouting.inPath ? " (in viewer resource paths)" : ""),
+          );
           resolve();
         },
       );
@@ -91,6 +101,10 @@ export class BaseAdapter implements EgressEndpoint {
       );
     }
     return this.opts.prefix;
+  }
+
+  getInstanceId(): string {
+    return this.viewerRouting.instanceId;
   }
 
   getIceServers(): ICEServer[] {
