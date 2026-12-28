@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { ChannelManager } from "./channelManager";
 import { MediaStreamsInfo, MediaStreamsSchema } from "./mediaStreamsInfo";
+import { httpStatusForError } from "./store/errors";
 
 interface ChannelRequest {
   Params: {
@@ -75,7 +76,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const err = new Error(
           "Exception thrown when creating a channel, see server logs for more details",
         );
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );
@@ -96,7 +97,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const err = new Error(
           "Exception thrown when deleting a channel, see server logs for more details",
         );
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );
@@ -121,7 +122,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const err = new Error(
           "Exception thrown when listing channels, see server logs for more details",
         );
-        reply.code(500).send(err.message);
+        reply.code(httpStatusForError(e)).send(err.message);
       }
     },
   );
