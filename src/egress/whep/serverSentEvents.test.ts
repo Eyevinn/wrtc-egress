@@ -171,6 +171,7 @@ describe("WHEP server-sent events endpoint", () => {
   let app;
   let logSpy;
   let errSpy;
+  let warnSpy;
   let port: number;
 
   const mediaStreams = {
@@ -178,13 +179,14 @@ describe("WHEP server-sent events endpoint", () => {
     video: { ssrcs: [], ssrcGroups: [] },
   };
 
-  const create = async (enableServerSentEvents: boolean) => {
+  const create = async (enableServerSentEvents: boolean, instanceId?: string) => {
     endpoint = new WHEPEndpoint({
       sfuAdapter: SfuType.smb,
       sfuOptions: { smbUrl: "http://localhost:1" },
       iceServers: [],
       prefix: "/whep",
       enableServerSentEvents,
+      instanceId,
     });
     const sfuProtocol = {
       log: jest.fn(),
@@ -219,6 +221,7 @@ describe("WHEP server-sent events endpoint", () => {
   beforeEach(() => {
     logSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
     errSpy = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
   });
 
   afterEach(async () => {
@@ -226,6 +229,7 @@ describe("WHEP server-sent events endpoint", () => {
     await endpoint["channelManager"].close();
     logSpy.mockRestore();
     errSpy.mockRestore();
+    warnSpy.mockRestore();
   });
 
   const createSession = async () => {
@@ -453,6 +457,69 @@ describe("WHEP server-sent events endpoint", () => {
         });
         expect(del.statusCode).toEqual(204);
       });
+    });
+  });
+  describe("option on, with a configured instance id", () => {
+    let session: string;
+    let viewerId: string;
+
+    beforeEach(async () => {
+      await create(true, "edge-1");
+      const post = await createSession();
+      session = <string>post.headers["location"];
+      viewerId = session.split("/").pop();
+    });
+
+    test("Link and subscribe Location carry the instance id", async () => {
+      expect(session).toEqual("/whep/channel/abc/edge-1/" + viewerId);
+      const post = await createSession();
+      expect(post.headers["link"]).toEqual([
+        `<${post.headers["location"]}/sse>; rel="${WHEP_SSE_LINK_REL}"`,
+      ]);
+      const response = await subscribe(session, ["active"]);
+      expect(response.statusCode).toEqual(201);
+      expect(response.headers["location"]).toEqual(
+        session + "/sse/event-stream",
+      );
+    });
+
+    test("GET streams events and DELETE closes the stream on the instance-id path", async () => {
+      await subscribe(session, ["active"]);
+      const client = await openStream(port, session + "/sse/event-stream");
+      expect(client.status).toEqual(200);
+      endpoint.getServerSentEvents().emitViewerEvent("abc", viewerId, "active", {});
+      await client.waitFor("event: active\ndata: {}\n\n");
+      const del = await app.inject({
+        method: "DELETE",
+        url: session + "/sse/event-stream",
+      });
+      expect(del.statusCode).toEqual(200);
+      await client.ended;
+      expect(endpoint.getServerSentEvents().get("abc", viewerId)).toBeUndefined();
+    });
+
+    test("DELETE on the instance-id session closes the stream", async () => {
+      await subscribe(session, ["active"]);
+      const client = await openStream(port, session + "/sse/event-stream");
+      const del = await app.inject({ method: "DELETE", url: session });
+      expect(del.statusCode).toEqual(200);
+      await client.ended;
+      expect(endpoint.getServerSentEvents().get("abc", viewerId)).toBeUndefined();
+    });
+
+    test("/sse routes naming another instance return 404 and keep the stream", async () => {
+      await subscribe(session, ["active"]);
+      const other = "/whep/channel/abc/edge-2/" + viewerId;
+      expect((await subscribe(other, ["active"])).statusCode).toEqual(404);
+      expect(
+        (await app.inject({ method: "GET", url: other + "/sse/event-stream" }))
+          .statusCode,
+      ).toEqual(404);
+      expect(
+        (await app.inject({ method: "DELETE", url: other + "/sse/event-stream" }))
+          .statusCode,
+      ).toEqual(404);
+      expect(endpoint.getServerSentEvents().get("abc", viewerId)).toBeDefined();
     });
   });
 });

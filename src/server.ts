@@ -15,6 +15,7 @@ if (egressStandard === 'whep') {
       smbApiKey: process.env.SMB_API_KEY || "dev"
     },
     iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+    instanceId: process.env.INSTANCE_ID,
   });
   endpoint.listen();
 
@@ -31,6 +32,7 @@ if (egressStandard === 'whep') {
       smbApiKey: process.env.SMB_API_KEY || "dev"
     },
     iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+    instanceId: process.env.INSTANCE_ID,
   });
   endpoint.listen();
 }

@@ -7,6 +7,13 @@ import {
   WHEP_SSE_LINK_REL,
   parseEventSubscription,
 } from "./serverSentEvents";
+import {
+  ViewerParams,
+  ViewerRouting,
+  findLocalViewer,
+  getPathInstanceId,
+  getViewerResourceSuffix,
+} from "../viewerRouting";
 
 type Request = FastifyRequest<{
   Params: {
@@ -23,18 +30,12 @@ type PutRequest = FastifyRequest<{
 }>;
 
 type PatchRequest = FastifyRequest<{
-  Params: {
-    channelId: string;
-    viewerId: string;
-  };
+  Params: ViewerParams;
   Body: string;
 }>;
 
 type DeleteRequest = FastifyRequest<{
-  Params: {
-    channelId: string;
-    viewerId: string;
-  };
+  Params: ViewerParams;
 }>;
 
 type PostRequest = FastifyRequest<{
@@ -45,7 +46,8 @@ type PostRequest = FastifyRequest<{
 }>;
 
 /**
- * Origin-relative path of a WHEP session resource, e.g. `/whep/channel/abc/<viewerId>`.
+ * Origin-relative path of a WHEP session resource, e.g. `/whep/channel/abc/<viewerId>`,
+ * or `/whep/channel/abc/<instanceId>/<viewerId>` when an instance id is given.
  *
  * Used as the `Location` of a created session. A relative reference (RFC 9110 §10.2.2)
  * is resolved by the client against the request URI, so it stays valid behind a
@@ -55,33 +57,31 @@ export function getSessionPath(
   prefix: string,
   channelId: string,
   viewerId: string,
+  instanceId?: string,
 ): string {
   const base = (prefix || "").replace(/\/+$/, "");
-  return (
-    base +
-    "/channel/" +
-    encodeURIComponent(channelId) +
-    "/" +
-    encodeURIComponent(viewerId)
-  );
+  return base + getViewerResourceSuffix(channelId, viewerId, instanceId);
 }
 
 /**
  * Link header value advertising a session's server-sent event stream
  * (draft-murillo-whep-02 sec. 4.6.1, Figure 5). The target is the session path
  * plus `/sse`, origin-relative like the session Location (RFC 8288 sec. 3.1:
- * resolved against the request URI).
+ * resolved against the request URI). Carries the instance id when one is
+ * given, like the session Location.
  */
 export function getServerSentEventsLink(
   prefix: string,
   channelId: string,
   viewerId: string,
+  instanceId?: string,
 ): string {
-  return `<${getSessionPath(prefix, channelId, viewerId)}/sse>; rel="${WHEP_SSE_LINK_REL}"`;
+  return `<${getSessionPath(prefix, channelId, viewerId, instanceId)}/sse>; rel="${WHEP_SSE_LINK_REL}"`;
 }
 
 export default function (fastify: FastifyInstance, opts: any, done) {
   const adapter: WHEPEndpoint = opts.adapter;
+  const routing: ViewerRouting | undefined = opts.routing;
   // Only set when EgressEndpointOptions.enableServerSentEvents is on; the /sse
   // routes are not registered otherwise, so they answer 404.
   const sse: ServerSentEventsManager | undefined =
@@ -138,7 +138,11 @@ export default function (fastify: FastifyInstance, opts: any, done) {
 
         const resourceId = await adapter.getResourceIdForChannel(channelId);
         const mediaStreams = await adapter.getMediaStreamsForChannel(channelId);
-        const viewer = adapter.createViewer(channelId, resourceId, mediaStreams);
+        const viewer = adapter.createViewer(
+          channelId,
+          resourceId,
+          mediaStreams,
+        );
 
         viewer.on("connect", () => {
           adapter
@@ -160,7 +164,12 @@ export default function (fastify: FastifyInstance, opts: any, done) {
         const links = iceServersToLinkHeaders(adapter.getIceServers());
         if (sse) {
           links.push(
-            getServerSentEventsLink(fastify.prefix, channelId, viewer.getId()),
+            getServerSentEventsLink(
+              fastify.prefix,
+              channelId,
+              viewer.getId(),
+              getPathInstanceId(routing),
+            ),
           );
         }
         if (links.length > 0) {
@@ -175,6 +184,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
               fastify.prefix,
               channelId,
               viewer.getId(),
+              getPathInstanceId(routing),
             ),
           })
           .send(responseBody);
@@ -188,106 +198,113 @@ export default function (fastify: FastifyInstance, opts: any, done) {
     },
   );
 
-  fastify.options(
+  // Viewer session resources. Both path shapes are always served: the
+  // single-instance shape, and the shape carrying the id of the instance that
+  // holds the viewer (see ../viewerRouting.ts).
+  const viewerPaths = [
     "/channel/:channelId/:viewerId",
-    {},
-    async (request: PatchRequest, reply: FastifyReply) => {
+    "/channel/:channelId/:instanceId/:viewerId",
+  ];
+
+  const handleOptions = async (request: PatchRequest, reply: FastifyReply) => {
+    const channelId = request.params.channelId;
+    const viewerId = request.params.viewerId;
+
+    console.log(`channelId ${channelId}, viewerId ${viewerId}`);
+
+    try {
+      reply.headers({
+        Accept: ["application/sdp"],
+        Allow: ["PATCH", "DELETE"],
+      });
+      reply.code(204).send();
+    } catch (e) {
+      console.error(e);
+      const err = new Error(
+        "Exception thrown see server logs for more details",
+      );
+      reply.code(500).send(err.message);
+    }
+  };
+
+  const handlePatch = async (request: PatchRequest, reply: FastifyReply) => {
+    try {
+      if (
+        request.headers["content-type"] === "application/trickle-ice-sdpfrag"
+      ) {
+        reply.code(405).send();
+        return;
+      }
+
       const channelId = request.params.channelId;
       const viewerId = request.params.viewerId;
 
       console.log(`channelId ${channelId}, viewerId ${viewerId}`);
 
-      try {
-        reply.headers({
-          Accept: ["application/sdp"],
-          Allow: ["PATCH", "DELETE"],
-        });
-        reply.code(204).send();
-      } catch (e) {
-        console.error(e);
-        const err = new Error(
-          "Exception thrown see server logs for more details",
-        );
-        reply.code(500).send(err.message);
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "PATCH",
+      );
+      if (!viewer) {
+        reply.code(404).send();
+        return;
       }
-    },
-  );
 
-  fastify.patch(
-    "/channel/:channelId/:viewerId",
-    {},
-    async (request: PatchRequest, reply: FastifyReply) => {
-      try {
-        if (
-          request.headers["content-type"] === "application/trickle-ice-sdpfrag"
-        ) {
-          reply.code(405).send();
-          return;
-        }
-
-        const channelId = request.params.channelId;
-        const viewerId = request.params.viewerId;
-
-        console.log(`channelId ${channelId}, viewerId ${viewerId}`);
-
-        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
-        if (!viewer) {
-          console.error(
-            `channelId ${channelId}, viewerId ${viewerId} not found`,
-          );
-          reply.code(404).send();
-          return;
-        }
-
-        await adapter.touchChannel(channelId);
-        await viewer.handleAnswerRequest(request.body);
-        reply.code(204).send();
-      } catch (e) {
-        console.error(e);
-        const err = new Error(
-          "Exception thrown when handling answer from WHEP client",
-        );
-        reply.code(500).send(err.message);
-      }
-    },
-  );
+      await adapter.touchChannel(channelId);
+      await viewer.handleAnswerRequest(request.body);
+      reply.code(204).send();
+    } catch (e) {
+      console.error(e);
+      const err = new Error(
+        "Exception thrown when handling answer from WHEP client",
+      );
+      reply.code(500).send(err.message);
+    }
+  };
 
   // draft-ietf-wish-whep-05 sec. 4.4: a WHEP player terminates a session with an
   // HTTP DELETE to the session URL returned in the Location header of the POST.
-  fastify.delete(
-    "/channel/:channelId/:viewerId",
-    {},
-    async (request: DeleteRequest, reply: FastifyReply) => {
-      try {
-        const channelId = request.params.channelId;
-        const viewerId = request.params.viewerId;
-
-        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
-        if (!viewer) {
-          console.error(
-            `channelId ${channelId}, viewerId ${viewerId} not found`,
-          );
-          reply.code(404).send();
-          return;
-        }
-
-        console.log(`Terminating session channelId ${channelId}, viewerId ${viewerId}`);
-        // destroy() emits "disconnect", whose handler (registered on POST)
-        // removes the viewer from the channel.
-        viewer.destroy();
-        reply.code(200).send();
-      } catch (e) {
-        console.error(e);
-        const err = new Error(
-          "Exception thrown when terminating WHEP session, see server logs for more details",
-        );
-        reply.code(500).send(err.message);
+  const handleDelete = async (request: DeleteRequest, reply: FastifyReply) => {
+    try {
+      const channelId = request.params.channelId;
+      const viewerId = request.params.viewerId;
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "DELETE",
+      );
+      if (!viewer) {
+        reply.code(404).send();
+        return;
       }
-    },
-  );
+
+      console.log(
+        `Terminating session channelId ${channelId}, viewerId ${viewerId}`,
+      );
+      // destroy() emits "disconnect", whose handler (registered on POST)
+      // removes the viewer from the channel.
+      viewer.destroy();
+      reply.code(200).send();
+    } catch (e) {
+      console.error(e);
+      const err = new Error(
+        "Exception thrown when terminating WHEP session, see server logs for more details",
+      );
+      reply.code(500).send(err.message);
+    }
+  };
+
+  for (const path of viewerPaths) {
+    fastify.options(path, {}, handleOptions);
+    fastify.patch(path, {}, handlePatch);
+    fastify.delete(path, {}, handleDelete);
+  }
 
   if (sse) {
-    registerServerSentEventRoutes(fastify, adapter, sse);
+    registerServerSentEventRoutes(fastify, adapter, sse, routing, viewerPaths);
   }
 
   fastify.get(
@@ -315,10 +332,7 @@ export default function (fastify: FastifyInstance, opts: any, done) {
 }
 
 type SseRequest = FastifyRequest<{
-  Params: {
-    channelId: string;
-    viewerId: string;
-  };
+  Params: ViewerParams;
   Body: unknown;
 }>;
 
@@ -326,97 +340,112 @@ function registerServerSentEventRoutes(
   fastify: FastifyInstance,
   adapter: WHEPEndpoint,
   sse: ServerSentEventsManager,
+  routing: ViewerRouting | undefined,
+  viewerPaths: string[],
 ) {
+  // True when the path names an instance other than this one: the stream, if
+  // any, is held there, so this instance answers 404 (see ../viewerRouting.ts).
+  const isOtherInstance = (params: ViewerParams) =>
+    params.instanceId !== undefined &&
+    params.instanceId !== (routing ? routing.instanceId : undefined);
+
   // draft-murillo-whep-02 sec. 4.6.1, Figure 6: the player POSTs a JSON array
   // of event types and gets the event stream URL in Location.
-  fastify.post(
-    "/channel/:channelId/:viewerId/sse",
-    {},
-    async (request: SseRequest, reply: FastifyReply) => {
-      try {
-        const { channelId, viewerId } = request.params;
-        const viewer = await adapter.getViewerForChannel(channelId, viewerId);
-        if (!viewer) {
-          reply.code(404).send();
-          return;
-        }
-        const types = parseEventSubscription(request.body);
-        if (!types) {
-          reply
-            .code(400)
-            .send(
-              "Expected a JSON array of event types, supported: viewercount, active, inactive",
-            );
-          return;
-        }
-        sse.subscribe(channelId, viewerId, types);
-        reply
-          .code(201)
-          .header(
-            "Location",
-            getSessionPath(fastify.prefix, channelId, viewerId) +
-              "/sse/event-stream",
-          )
-          .send();
-      } catch (e) {
-        console.error(e);
-        reply
-          .code(500)
-          .send("Exception thrown when creating the event stream");
-      }
-    },
-  );
-
-  fastify.get(
-    "/channel/:channelId/:viewerId/sse/event-stream",
-    {},
-    async (request: SseRequest, reply: FastifyReply) => {
-      try {
-        const { channelId, viewerId } = request.params;
-        const stream = sse.get(channelId, viewerId);
-        if (!stream) {
-          reply.code(404).send();
-          return;
-        }
-        if (!(await adapter.getViewerForChannel(channelId, viewerId))) {
-          sse.close(channelId, viewerId);
-          reply.code(404).send();
-          return;
-        }
-        // Write the stream on the raw response; keep headers already set on
-        // the reply (CORS) and keep the connection open.
-        reply.hijack();
-        const res = reply.raw;
-        res.writeHead(200, {
-          ...(reply.getHeaders() as Record<string, any>),
-          "Content-Type": "text/event-stream",
-          "Cache-Control": "no-cache",
-          Connection: "keep-alive",
-        });
-        res.flushHeaders();
-        stream.attach(res);
-      } catch (e) {
-        console.error(e);
-        if (!reply.raw.headersSent) {
-          reply.raw.statusCode = 500;
-          reply.raw.end("Exception thrown when opening the event stream");
-        }
-      }
-    },
-  );
-
-  // draft-murillo-whep-02 sec. 4.6.1: DELETE destroys the event stream; later
-  // GETs on it get 404.
-  fastify.delete(
-    "/channel/:channelId/:viewerId/sse/event-stream",
-    {},
-    async (request: SseRequest, reply: FastifyReply) => {
+  const handleSubscribe = async (request: SseRequest, reply: FastifyReply) => {
+    try {
       const { channelId, viewerId } = request.params;
-      if (!sse.close(channelId, viewerId)) {
+      const viewer = await findLocalViewer(
+        adapter,
+        routing,
+        request.params,
+        "POST",
+      );
+      if (!viewer) {
         reply.code(404).send();
         return;
       }
-      reply.code(200).send();
-    },
-  );
+      const types = parseEventSubscription(request.body);
+      if (!types) {
+        reply
+          .code(400)
+          .send(
+            "Expected a JSON array of event types, supported: viewercount, active, inactive",
+          );
+        return;
+      }
+      sse.subscribe(channelId, viewerId, types);
+      reply
+        .code(201)
+        .header(
+          "Location",
+          getSessionPath(
+            fastify.prefix,
+            channelId,
+            viewerId,
+            getPathInstanceId(routing),
+          ) + "/sse/event-stream",
+        )
+        .send();
+    } catch (e) {
+      console.error(e);
+      reply.code(500).send("Exception thrown when creating the event stream");
+    }
+  };
+
+  const handleStream = async (request: SseRequest, reply: FastifyReply) => {
+    try {
+      const { channelId, viewerId } = request.params;
+      const stream = isOtherInstance(request.params)
+        ? undefined
+        : sse.get(channelId, viewerId);
+      if (!stream) {
+        reply.code(404).send();
+        return;
+      }
+      if (!(await findLocalViewer(adapter, routing, request.params, "GET"))) {
+        sse.close(channelId, viewerId);
+        reply.code(404).send();
+        return;
+      }
+      // Write the stream on the raw response; keep headers already set on
+      // the reply (CORS) and keep the connection open.
+      reply.hijack();
+      const res = reply.raw;
+      res.writeHead(200, {
+        ...(reply.getHeaders() as Record<string, any>),
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+      });
+      res.flushHeaders();
+      stream.attach(res);
+    } catch (e) {
+      console.error(e);
+      if (!reply.raw.headersSent) {
+        reply.raw.statusCode = 500;
+        reply.raw.end("Exception thrown when opening the event stream");
+      }
+    }
+  };
+
+  // draft-murillo-whep-02 sec. 4.6.1: DELETE destroys the event stream; later
+  // GETs on it get 404.
+  const handleStreamDelete = async (
+    request: SseRequest,
+    reply: FastifyReply,
+  ) => {
+    const { channelId, viewerId } = request.params;
+    if (isOtherInstance(request.params) || !sse.close(channelId, viewerId)) {
+      reply.code(404).send();
+      return;
+    }
+    reply.code(200).send();
+  };
+
+  // Served under both viewer resource path shapes, like the session itself.
+  for (const path of viewerPaths) {
+    fastify.post(path + "/sse", {}, handleSubscribe);
+    fastify.get(path + "/sse/event-stream", {}, handleStream);
+    fastify.delete(path + "/sse/event-stream", {}, handleStreamDelete);
+  }
 }
