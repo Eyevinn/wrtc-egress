@@ -4,6 +4,7 @@ import { AddressInfo } from "net";
 import { WHEPEndpoint } from "../whep";
 import { SfuType } from "../../core/sfu/interface";
 import { WhepViewer } from "./viewer";
+import { StoreUnavailableError } from "../../core/store/errors";
 import {
   ServerSentEventsManager,
   ViewerEventStream,
@@ -457,6 +458,33 @@ describe("WHEP server-sent events endpoint", () => {
         });
         expect(del.statusCode).toEqual(204);
       });
+    });
+
+    test("a channel removed through another instance closes the stream on the local sweep", async () => {
+      await expectStreamClosedBy(async () => {
+        // Deleted in the shared store, not through this instance's manager.
+        await endpoint["channelManager"].getStore().delete("abc");
+        await endpoint["channelManager"].sweepLocalViewers();
+      });
+    });
+
+    test("store unavailable: subscribe and GET return 503 and the stream is kept", async () => {
+      expect((await subscribe(session, ["active"])).statusCode).toEqual(201);
+      const store = endpoint["channelManager"].getStore();
+      const getSpy = jest
+        .spyOn(store, "get")
+        .mockRejectedValue(new StoreUnavailableError());
+      try {
+        expect((await subscribe(session, ["active"])).statusCode).toEqual(503);
+        const get = await app.inject({
+          method: "GET",
+          url: session + "/sse/event-stream",
+        });
+        expect(get.statusCode).toEqual(503);
+        expect(endpoint.getServerSentEvents().get("abc", viewerId)).toBeDefined();
+      } finally {
+        getSpy.mockRestore();
+      }
     });
   });
   describe("option on, with a configured instance id", () => {

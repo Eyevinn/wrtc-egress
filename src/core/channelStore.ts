@@ -29,6 +29,12 @@ export interface ChannelStore {
    */
   create(meta: ChannelMeta): Promise<boolean>;
   get(channelId: string): Promise<ChannelMeta | undefined>;
+  /**
+   * Optional: looks up several channels at once, one result per id in the
+   * same order. Lets remote stores batch round trips; callers fall back to
+   * get() per id when it is missing.
+   */
+  getMany?(channelIds: string[]): Promise<(ChannelMeta | undefined)[]>;
   /** Refreshes lastActivityAt and the idle TTL. No-op for unknown channels. */
   touch(channelId: string): Promise<void>;
   delete(channelId: string): Promise<void>;
@@ -38,6 +44,11 @@ export interface ChannelStore {
    * because of the idle TTL. Stores that cannot notify may omit this.
    */
   onExpired?(listener: ChannelExpiredListener): void;
+  /**
+   * Optional: false while a remote store is unreachable. Used by
+   * /healthcheck. Stores without this are always considered healthy.
+   */
+  isHealthy?(): boolean;
   /** Optional: release timers / connections held by the store. */
   close?(): Promise<void> | void;
 }
