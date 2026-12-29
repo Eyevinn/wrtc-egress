@@ -75,6 +75,55 @@ Link: <turn:turn.example.net:3478?transport=udp>; rel="ice-server"; username="us
 `Link` header is exposed through CORS so browser clients can read it. It is not sent on `OPTIONS`
 responses.
 
+### WHEP server-sent events (opt-in, non-standard)
+
+Set `enableServerSentEvents: true` (default `false`) to give each WHEP viewer session a
+server-sent event stream. This follows the expired individual draft
+[draft-murillo-whep-02 Section 4.6.1](https://datatracker.ietf.org/doc/html/draft-murillo-whep-02#section-4.6.1)
+("Server Sent Events extension"). It is **not** part of
+[draft-ietf-wish-whep-05](https://datatracker.ietf.org/doc/draft-ietf-wish-whep/), whose
+Section 4.10 only keeps the generic protocol-extension mechanism and mentions server-sent events as
+a non-normative example. The `rel` below is not a URN registered at IANA. It is the value from
+draft-murillo-whep-02 Figure 5, exported as `WHEP_SSE_LINK_REL`.
+
+```javascript
+const endpoint = new WHEPEndpoint({
+  // ...
+  prefix: "/whep",
+  enableServerSentEvents: true,
+});
+```
+
+When enabled, the `201 Created` reply to `POST /whep/channel/:channelId` also carries:
+
+```
+Link: </whep/channel/:channelId/:viewerId/sse>; rel="urn:ietf:params:whep:ext:core:server-sent-events"
+```
+
+The URL is origin-relative, like the session `Location`, and is resolved against the request URL.
+With an `instanceId` configured (see [Running multiple instances](#running-multiple-instances)),
+the `Link` and the event-stream `Location` carry the instance id segment like the session
+`Location` does (`/whep/channel/:channelId/:instanceId/:viewerId/sse`). The `/sse` routes accept
+both path shapes. A load balancer routing on the instance id must also route these URLs, where the
+instance id is the segment before the viewer id.
+
+| Resource | Method | Description |
+| -------- | ------ | ----------- |
+| `.../:viewerId/sse` | POST | Body: JSON array of event types (`Content-Type: application/json`). Unknown types are ignored. Replies `201` with `Location: .../:viewerId/sse/event-stream`, `400` if the body is malformed or has no supported type, `404` for an unknown viewer. |
+| `.../:viewerId/sse/event-stream` | GET | Opens the stream (`200`, `Content-Type: text/event-stream`). Each message is `event: <type>` and `data: <JSON>` on one line each. A `: keepalive` comment is sent every 15 s. |
+| `.../:viewerId/sse/event-stream` | DELETE | Closes the stream (`200`). Later GETs reply `404`. |
+
+Supported event types: `viewercount`, `active`, `inactive`. Only the types a player subscribed to
+are sent to it. The stream is also closed when the viewer session is deleted or its channel is
+removed. With a [shared channel store](#multi-instance-deployments-shared-channel-store), a channel
+removed through another instance closes the stream when this instance destroys its local viewers
+of that channel. While the store is unreachable the `/sse` subscribe and GET routes return `503`
+and the stream is kept. This release provides the transport only: the endpoint does not produce these events yet.
+Applications can push events through `endpoint.getServerSentEvents()`
+(`emitViewerEvent(channelId, viewerId, type, data)` or `emitChannelEvent(channelId, type, data)`).
+
+With the option off, no `Link` header is added and the `/sse` routes reply `404`.
+
 ## Multi-instance deployments: shared channel store
 
 By default channel metadata lives in process memory, so a channel is only served by the instance it was created on. To run several egress instances behind a load balancer, point them all at the same external RESP-compatible key-value store:
