@@ -118,9 +118,18 @@ are sent to it. The stream is also closed when the viewer session is deleted or 
 removed. With a [shared channel store](#multi-instance-deployments-shared-channel-store), a channel
 removed through another instance closes the stream when this instance destroys its local viewers
 of that channel. While the store is unreachable the `/sse` subscribe and GET routes return `503`
-and the stream is kept. This release provides the transport only: the endpoint does not produce these events yet.
+and the stream is kept.
 Applications can push events through `endpoint.getServerSentEvents()`
 (`emitViewerEvent(channelId, viewerId, type, data)` or `emitChannelEvent(channelId, type, data)`).
+
+The endpoint produces `active` and `inactive` itself, both with the payload `{}` (an empty JSON
+object; draft-murillo-whep-02 leaves the payload TBD). A channel is the publication: `active` is sent
+as soon as a stream subscribed to it is opened (GET), since a viewer can only exist on an existing
+channel. When the channel is removed (`DELETE /api/channel/:channelId`, the idle reaper, or a removal
+seen through a shared channel store), `inactive` is sent to subscribed streams of that channel and
+then the streams are closed. `inactive` is never the first event on a connection, so subscribe to
+`active` together with `inactive`. A re-created channel does not send `active` on old streams;
+players start a new WHEP session.
 
 With the option off, no `Link` header is added and the `/sse` routes reply `404`.
 

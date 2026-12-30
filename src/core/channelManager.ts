@@ -24,6 +24,7 @@ export class ChannelManager {
   private viewers: Map<string, Map<string, Viewer>> = new Map();
   private sweepTimer?: ReturnType<typeof setInterval>;
   private sweepInProgress = false;
+  private channelGoneListeners: ((channelId: string) => void)[] = [];
 
   constructor(store?: ChannelStore, opts: ChannelManagerOptions = {}) {
     this.store = store || new InMemoryChannelStore();
@@ -189,6 +190,16 @@ export class ChannelManager {
     return Array.from(this.viewers.get(channelId)?.values() || []);
   }
 
+  /**
+   * Registers a listener called when a channel is gone (removed through this
+   * manager, expired by the store's reaper, or found missing from the store)
+   * and this instance has viewers of it, right before those viewers are
+   * destroyed.
+   */
+  onChannelGone(listener: (channelId: string) => void): void {
+    this.channelGoneListeners.push(listener);
+  }
+
   /** False while the channel store reports itself unreachable. */
   isStoreHealthy(): boolean {
     return this.store.isHealthy ? this.store.isHealthy() : true;
@@ -210,6 +221,13 @@ export class ChannelManager {
       return;
     }
     this.viewers.delete(channelId);
+    for (const listener of this.channelGoneListeners) {
+      try {
+        listener(channelId);
+      } catch (e) {
+        console.error(e);
+      }
+    }
     for (const viewer of channelViewers.values()) {
       try {
         viewer.destroy();

@@ -66,6 +66,8 @@ export class ViewerEventStream {
   private keepalive?: ReturnType<typeof setInterval>;
   private onResClose?: () => void;
   private closed = false;
+  // Events written on the current connection; keepalives do not count.
+  private eventsWritten = 0;
 
   constructor(types: WhepEventType[], keepaliveMs = SSE_KEEPALIVE_INTERVAL_MS) {
     this.types = new Set(types);
@@ -101,6 +103,7 @@ export class ViewerEventStream {
     }
     this.detach(true);
     this.res = res;
+    this.eventsWritten = 0;
     this.onResClose = () => this.detach(false);
     res.on("close", this.onResClose);
     this.keepalive = setInterval(() => {
@@ -111,12 +114,21 @@ export class ViewerEventStream {
   /**
    * Hook for event producers. Writes the event if the player subscribed to
    * its type and has the stream open. Returns true if it was written.
+   * `inactive` is never written as the first event of a connection
+   * (draft-murillo-whep-02 sec. 4.6.1: no initial `inactive`).
    */
   emitViewerEvent(type: WhepEventType, data: unknown): boolean {
     if (this.closed || !this.isSubscribed(type)) {
       return false;
     }
-    return this.write(formatServerSentEvent(type, data));
+    if (type === "inactive" && this.eventsWritten === 0) {
+      return false;
+    }
+    if (!this.write(formatServerSentEvent(type, data))) {
+      return false;
+    }
+    this.eventsWritten++;
+    return true;
   }
 
   /** Ends any open connection and makes the stream unusable. */
@@ -235,6 +247,16 @@ export class ServerSentEventsManager {
       }
     }
     return sent;
+  }
+
+  /**
+   * The publication of a channel ended: sends `inactive` (payload `{}`, the
+   * draft leaves it TBD) to the subscribed viewers, then closes all event
+   * streams of the channel.
+   */
+  endChannel(channelId: string): void {
+    this.emitChannelEvent(channelId, "inactive", {});
+    this.closeChannel(channelId);
   }
 
   /** Closes all event streams. */
