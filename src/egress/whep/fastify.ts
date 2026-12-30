@@ -422,6 +422,11 @@ function registerServerSentEventRoutes(
       });
       res.flushHeaders();
       stream.attach(res);
+      // draft-murillo-whep-02 sec. 4.6.1: send the current count right away;
+      // later changes arrive through WHEPEndpoint.onViewerCountChanged().
+      stream.emitViewerEvent("viewercount", {
+        viewercount: adapter.getViewerCount(channelId),
+      });
     } catch (e) {
       console.error(e);
       if (!reply.raw.headersSent) {
