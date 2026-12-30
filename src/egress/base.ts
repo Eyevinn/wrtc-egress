@@ -139,14 +139,31 @@ export class BaseAdapter implements EgressEndpoint {
     const added = await this.channelManager.addViewer(channelId, viewer);
     if (!added) {
       this.error(`Channel ${channelId} not found`);
+      return;
     }
+    this.onViewerCountChanged(channelId);
   }
 
   async removeViewerFromChannel(
     channelId: string,
     viewer: Viewer,
   ): Promise<void> {
-    this.channelManager.removeViewer(channelId, viewer);
+    if (this.channelManager.removeViewer(channelId, viewer)) {
+      this.onViewerCountChanged(channelId);
+    }
+  }
+
+  /** Number of viewers of a channel connected to this instance. */
+  getViewerCount(channelId: string): number {
+    return this.channelManager.getLocalViewers(channelId).length;
+  }
+
+  /**
+   * Called after a viewer was added to or removed from a channel on this
+   * instance. No-op here; endpoints override it to publish the new count.
+   */
+  protected onViewerCountChanged(_channelId: string): void {
+    // no-op
   }
 
   async getChannelList(): Promise<string[]> {

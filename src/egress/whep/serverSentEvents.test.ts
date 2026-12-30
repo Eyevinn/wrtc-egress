@@ -107,6 +107,61 @@ describe("ViewerEventStream", () => {
   });
 });
 
+describe("ViewerEventStream coalesced events", () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test("a burst within one second gives one event with the final value", () => {
+    const stream = new ViewerEventStream(["viewercount"]);
+    const res = new FakeResponse();
+    stream.attach(<any>res);
+    for (let n = 1; n <= 5; n++) {
+      stream.emitCoalescedEvent("viewercount", { viewercount: n });
+    }
+    jest.advanceTimersByTime(999);
+    expect(res.chunks).toEqual([]);
+    jest.advanceTimersByTime(1);
+    expect(res.chunks).toEqual(['event: viewercount\ndata: {"viewercount":5}\n\n']);
+    stream.emitCoalescedEvent("viewercount", { viewercount: 4 });
+    jest.advanceTimersByTime(1000);
+    expect(res.chunks).toHaveLength(2);
+    expect(res.chunks[1]).toEqual('event: viewercount\ndata: {"viewercount":4}\n\n');
+    stream.close();
+  });
+
+  test("an unchanged value is not sent again", () => {
+    const stream = new ViewerEventStream(["viewercount"]);
+    const res = new FakeResponse();
+    stream.attach(<any>res);
+    stream.emitViewerEvent("viewercount", { viewercount: 2 });
+    stream.emitCoalescedEvent("viewercount", { viewercount: 3 });
+    stream.emitCoalescedEvent("viewercount", { viewercount: 2 });
+    jest.advanceTimersByTime(1000);
+    expect(res.chunks).toHaveLength(1);
+    stream.close();
+  });
+
+  test("unsubscribed or disconnected streams start no timer; close() clears it", () => {
+    const unsubscribed = new ViewerEventStream(["active"]);
+    unsubscribed.attach(<any>new FakeResponse());
+    const disconnected = new ViewerEventStream(["viewercount"]);
+    const before = jest.getTimerCount();
+    unsubscribed.emitCoalescedEvent("viewercount", { viewercount: 1 });
+    disconnected.emitCoalescedEvent("viewercount", { viewercount: 1 });
+    expect(jest.getTimerCount()).toEqual(before);
+    unsubscribed.close();
+
+    const stream = new ViewerEventStream(["viewercount"]);
+    const res = new FakeResponse();
+    stream.attach(<any>res);
+    stream.emitCoalescedEvent("viewercount", { viewercount: 1 });
+    expect(jest.getTimerCount()).toEqual(2); // keepalive + coalesce
+    stream.close();
+    expect(jest.getTimerCount()).toEqual(0);
+    expect(res.chunks).toEqual([]);
+  });
+});
+
 describe("ServerSentEventsManager", () => {
   test("emitChannelEvent reaches each subscribed viewer of the channel", () => {
     const sse = new ServerSentEventsManager();
@@ -375,7 +430,9 @@ describe("WHEP server-sent events endpoint", () => {
         await client.waitFor("event: inactive\ndata: {}\n\n");
 
         expect(client.body()).toEqual(
-          'event: viewercount\ndata: {"viewercount":3}\n\n' +
+          // Current count, sent when the stream opens.
+          'event: viewercount\ndata: {"viewercount":1}\n\n' +
+            'event: viewercount\ndata: {"viewercount":3}\n\n' +
             "event: inactive\ndata: {}\n\n",
         );
         expect(client.body()).not.toContain('"a":1');
@@ -465,6 +522,123 @@ describe("WHEP server-sent events endpoint", () => {
         // Deleted in the shared store, not through this instance's manager.
         await endpoint["channelManager"].getStore().delete("abc");
         await endpoint["channelManager"].sweepLocalViewers();
+      });
+    });
+
+    test("opening a viewercount stream delivers the current count", async () => {
+      await createSession();
+      await subscribe(session, ["viewercount"]);
+      const client = await openStream(port, session + "/sse/event-stream");
+      try {
+        await client.waitFor("\n\n");
+        expect(client.body()).toEqual(
+          'event: viewercount\ndata: {"viewercount":2}\n\n',
+        );
+      } finally {
+        client.req.destroy();
+      }
+    });
+
+    test("opening a stream not subscribed to viewercount sends no count", async () => {
+      await subscribe(session, ["active"]);
+      const client = await openStream(port, session + "/sse/event-stream");
+      try {
+        endpoint.getServerSentEvents().emitViewerEvent("abc", viewerId, "active", {});
+        await client.waitFor("\n\n");
+        expect(client.body()).toEqual("event: active\ndata: {}\n\n");
+      } finally {
+        client.req.destroy();
+      }
+    });
+
+    describe("viewercount on viewer changes", () => {
+      // Streams are attached to fake responses so that Jest fake timers can
+      // drive the one-second coalescing; viewers join and leave through the
+      // real WHEP POST / DELETE routes.
+      const attachFake = (channelId: string, id: string) => {
+        const res = new FakeResponse();
+        endpoint.getServerSentEvents().get(channelId, id).attach(<any>res);
+        return res;
+      };
+      const counts = (res: FakeResponse) =>
+        res.chunks
+          .filter((c) => c.startsWith("event: viewercount"))
+          .map((c) => JSON.parse(c.split("data: ")[1]).viewercount);
+
+      beforeEach(() => {
+        jest.useFakeTimers({
+          doNotFake: ["nextTick", "setImmediate", "queueMicrotask"],
+        });
+      });
+      afterEach(() => {
+        endpoint.getServerSentEvents().closeAll();
+        jest.useRealTimers();
+      });
+
+      test("join and leave deliver the new count to subscribed streams", async () => {
+        await subscribe(session, ["viewercount"]);
+        const res = attachFake("abc", viewerId);
+
+        const second = <string>(await createSession()).headers["location"];
+        expect(counts(res)).toEqual([]);
+        jest.advanceTimersByTime(1000);
+        expect(counts(res)).toEqual([2]);
+
+        const del = await app.inject({ method: "DELETE", url: second });
+        expect(del.statusCode).toEqual(200);
+        jest.advanceTimersByTime(1000);
+        expect(counts(res)).toEqual([2, 1]);
+      });
+
+      test("streams not subscribed to viewercount get no count", async () => {
+        await subscribe(session, ["active", "inactive"]);
+        const res = attachFake("abc", viewerId);
+        await createSession();
+        jest.advanceTimersByTime(5000);
+        expect(res.chunks.filter((c) => c.startsWith("event:"))).toEqual([]);
+      });
+
+      test("viewers in another channel do not affect the count", async () => {
+        await endpoint["channelManager"].createChannel(
+          "other",
+          "resource-2",
+          mediaStreams,
+        );
+        const otherSession = <string>(
+          (
+            await app.inject({
+              method: "POST",
+              url: "/whep/channel/other",
+              headers: { "content-type": "application/sdp" },
+              payload: "",
+            })
+          ).headers["location"]
+        );
+        await subscribe(session, ["viewercount"]);
+        await subscribe(otherSession, ["viewercount"]);
+        const res = attachFake("abc", viewerId);
+        const otherRes = attachFake("other", otherSession.split("/").pop());
+
+        await createSession();
+        await createSession();
+        jest.advanceTimersByTime(1000);
+        expect(counts(res)).toEqual([3]);
+        expect(counts(otherRes)).toEqual([]);
+        expect(endpoint.getViewerCount("other")).toEqual(1);
+      });
+
+      test("a burst of joins within one second gives one event with the final count", async () => {
+        await subscribe(session, ["viewercount"]);
+        const res = attachFake("abc", viewerId);
+        for (let i = 0; i < 5; i++) {
+          await createSession();
+          jest.advanceTimersByTime(150);
+        }
+        expect(counts(res)).toEqual([]);
+        jest.advanceTimersByTime(250);
+        expect(counts(res)).toEqual([6]);
+        jest.advanceTimersByTime(5000);
+        expect(counts(res)).toEqual([6]);
       });
     });
 

@@ -118,7 +118,17 @@ are sent to it. The stream is also closed when the viewer session is deleted or 
 removed. With a [shared channel store](#multi-instance-deployments-shared-channel-store), a channel
 removed through another instance closes the stream when this instance destroys its local viewers
 of that channel. While the store is unreachable the `/sse` subscribe and GET routes return `503`
-and the stream is kept. This release provides the transport only: the endpoint does not produce these events yet.
+and the stream is kept.
+
+Events produced by the endpoint:
+
+| Event | Data | When |
+| ----- | ---- | ---- |
+| `viewercount` | `{"viewercount": <Number>}` | Once right after the stream is opened (GET), with the current count. Then whenever a viewer joins or leaves the channel, coalesced so a stream gets at most one `viewercount` event per second, carrying the latest count. |
+
+The count is the number of viewers of the channel connected to this instance. With several instances
+sharing a channel store, each instance reports only its own viewers (the draft allows an approximate
+count). `active` and `inactive` are not produced by the endpoint yet.
 Applications can push events through `endpoint.getServerSentEvents()`
 (`emitViewerEvent(channelId, viewerId, type, data)` or `emitChannelEvent(channelId, type, data)`).
 
