@@ -43,6 +43,17 @@ export class WHEPEndpoint extends BaseAdapter {
     return this.serverSentEvents;
   }
 
+  /**
+   * Queues a `viewercount` event (draft-murillo-whep-02 sec. 4.6.1) with the
+   * channel's new count for every subscribed event stream of that channel,
+   * coalesced to at most one event per stream per second.
+   */
+  protected onViewerCountChanged(channelId: string): void {
+    this.serverSentEvents?.emitCoalescedChannelEvent(channelId, "viewercount", {
+      viewercount: this.getViewerCount(channelId),
+    });
+  }
+
   createViewer(channelId: string, resourceId: string, mediaStreams: MediaStreamsInfo): WhepViewer {
     const viewer = new WhepViewer(channelId, resourceId, this.sfuProtocol, mediaStreams);
 

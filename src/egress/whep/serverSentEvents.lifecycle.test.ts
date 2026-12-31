@@ -230,7 +230,11 @@ describe("WHEP active/inactive server-sent events", () => {
     test("a stream not subscribed to active receives nothing on open", async () => {
       const { client, viewerId } = await open("abc", ["viewercount"]);
       await sync("abc", viewerId, client);
-      expect(client.body()).toEqual('event: viewercount\ndata: {"marker":1}\n\n');
+      // Only the initial viewercount (#52) and the marker; no active.
+      expect(client.body()).toEqual(
+        'event: viewercount\ndata: {"viewercount":1}\n\n' +
+          'event: viewercount\ndata: {"marker":1}\n\n',
+      );
     });
 
     test("DELETE /api/channel delivers inactive {} before close; others unaffected", async () => {
@@ -325,7 +329,9 @@ describe("WHEP active/inactive server-sent events", () => {
       await subscribed.client.ended;
       expect(subscribed.client.body()).toEqual(ACTIVE + INACTIVE);
       await notSubscribed.client.ended;
-      expect(notSubscribed.client.body()).toEqual("");
+      // It may carry viewercount events (#52), but never active/inactive.
+      expect(notSubscribed.client.body()).not.toContain("inactive");
+      expect(notSubscribed.client.body()).not.toContain("active");
       expect(await endpoint["channelManager"].getChannel("abc")).toBeUndefined();
 
       await sync("xyz", otherChannel.viewerId, otherChannel.client);

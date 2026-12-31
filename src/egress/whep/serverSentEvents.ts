@@ -21,6 +21,12 @@ export type WhepEventType = (typeof WHEP_SSE_EVENT_TYPES)[number];
 /** Interval between `: keepalive` comment lines on an open event stream. */
 export const SSE_KEEPALIVE_INTERVAL_MS = 15000;
 
+/**
+ * Minimum interval between two coalesced events of one type on one stream
+ * (used for `viewercount`, which the issue limits to one event per second).
+ */
+export const SSE_COALESCE_INTERVAL_MS = 1000;
+
 export function isWhepEventType(type: unknown): type is WhepEventType {
   return (
     typeof type === "string" &&
@@ -68,10 +74,24 @@ export class ViewerEventStream {
   private closed = false;
   // Events written on the current connection; keepalives do not count.
   private eventsWritten = 0;
+  private readonly coalesceMs: number;
+  // Latest data of a coalesced event type waiting for its timer.
+  private pending: Map<
+    WhepEventType,
+    { data: unknown; timer: ReturnType<typeof setTimeout> }
+  > = new Map();
+  // Serialized data of the last event written per type, so a coalesced event
+  // whose value did not change is not sent again.
+  private lastSent: Map<WhepEventType, string> = new Map();
 
-  constructor(types: WhepEventType[], keepaliveMs = SSE_KEEPALIVE_INTERVAL_MS) {
+  constructor(
+    types: WhepEventType[],
+    keepaliveMs = SSE_KEEPALIVE_INTERVAL_MS,
+    coalesceMs = SSE_COALESCE_INTERVAL_MS,
+  ) {
     this.types = new Set(types);
     this.keepaliveMs = keepaliveMs;
+    this.coalesceMs = coalesceMs;
   }
 
   getEventTypes(): WhepEventType[] {
@@ -128,7 +148,37 @@ export class ViewerEventStream {
       return false;
     }
     this.eventsWritten++;
+    this.lastSent.set(type, JSON.stringify(data));
     return true;
+  }
+
+  /**
+   * Coalesced variant of emitViewerEvent() for state that changes in bursts.
+   * The first call starts a timer of coalesceMs; calls until it fires only
+   * replace the data. When it fires, the latest data is written, unless it
+   * equals what was last written for this type. A stream therefore gets at
+   * most one such event per interval, carrying the final value. Does nothing
+   * when the stream is not subscribed to the type or not connected.
+   */
+  emitCoalescedEvent(type: WhepEventType, data: unknown): void {
+    if (this.closed || !this.isSubscribed(type) || !this.isConnected()) {
+      return;
+    }
+    const pending = this.pending.get(type);
+    if (pending) {
+      pending.data = data;
+      return;
+    }
+    const entry = {
+      data,
+      timer: setTimeout(() => {
+        this.pending.delete(type);
+        if (JSON.stringify(entry.data) !== this.lastSent.get(type)) {
+          this.emitViewerEvent(type, entry.data);
+        }
+      }, this.coalesceMs),
+    };
+    this.pending.set(type, entry);
   }
 
   /** Ends any open connection and makes the stream unusable. */
@@ -137,6 +187,10 @@ export class ViewerEventStream {
       return;
     }
     this.closed = true;
+    for (const { timer } of this.pending.values()) {
+      clearTimeout(timer);
+    }
+    this.pending.clear();
     this.detach(true);
   }
 
@@ -176,9 +230,11 @@ export class ViewerEventStream {
 export class ServerSentEventsManager {
   private streams: Map<string, Map<string, ViewerEventStream>> = new Map();
   private readonly keepaliveMs: number;
+  private readonly coalesceMs: number;
 
-  constructor(opts?: { keepaliveMs?: number }) {
+  constructor(opts?: { keepaliveMs?: number; coalesceMs?: number }) {
     this.keepaliveMs = opts?.keepaliveMs ?? SSE_KEEPALIVE_INTERVAL_MS;
+    this.coalesceMs = opts?.coalesceMs ?? SSE_COALESCE_INTERVAL_MS;
   }
 
   /** Creates the event stream of a viewer, replacing any previous one. */
@@ -188,7 +244,7 @@ export class ServerSentEventsManager {
     types: WhepEventType[],
   ): ViewerEventStream {
     this.close(channelId, viewerId);
-    const stream = new ViewerEventStream(types, this.keepaliveMs);
+    const stream = new ViewerEventStream(types, this.keepaliveMs, this.coalesceMs);
     let channelStreams = this.streams.get(channelId);
     if (!channelStreams) {
       channelStreams = new Map();
@@ -239,6 +295,20 @@ export class ServerSentEventsManager {
   }
 
   /** Sends an event to every viewer of a channel. Returns how many got it. */
+  /**
+   * Sends a coalesced event (see ViewerEventStream.emitCoalescedEvent) to
+   * every subscribed, connected viewer of a channel.
+   */
+  emitCoalescedChannelEvent(
+    channelId: string,
+    type: WhepEventType,
+    data: unknown,
+  ): void {
+    for (const stream of this.streams.get(channelId)?.values() || []) {
+      stream.emitCoalescedEvent(type, data);
+    }
+  }
+
   emitChannelEvent(channelId: string, type: WhepEventType, data: unknown): number {
     let sent = 0;
     for (const stream of this.streams.get(channelId)?.values() || []) {
