@@ -422,6 +422,9 @@ function registerServerSentEventRoutes(
       });
       res.flushHeaders();
       stream.attach(res);
+      // A viewer only exists on an existing channel, so the publication is
+      // active when the stream opens (draft-murillo-whep-02 sec. 4.6.1).
+      stream.emitViewerEvent("active", {});
       // draft-murillo-whep-02 sec. 4.6.1: send the current count right away;
       // later changes arrive through WHEPEndpoint.onViewerCountChanged().
       stream.emitViewerEvent("viewercount", {

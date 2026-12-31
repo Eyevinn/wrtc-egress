@@ -125,12 +125,23 @@ Events produced by the endpoint:
 | Event | Data | When |
 | ----- | ---- | ---- |
 | `viewercount` | `{"viewercount": <Number>}` | Once right after the stream is opened (GET), with the current count. Then whenever a viewer joins or leaves the channel, coalesced so a stream gets at most one `viewercount` event per second, carrying the latest count. |
+| `active` | `{}` | Once right after the stream is opened (GET), before `viewercount`. |
+| `inactive` | `{}` | When the channel is removed, just before the stream is closed. Never the first event on a connection. |
 
 The count is the number of viewers of the channel connected to this instance. With several instances
 sharing a channel store, each instance reports only its own viewers (the draft allows an approximate
-count). `active` and `inactive` are not produced by the endpoint yet.
+count).
 Applications can push events through `endpoint.getServerSentEvents()`
 (`emitViewerEvent(channelId, viewerId, type, data)` or `emitChannelEvent(channelId, type, data)`).
+
+The endpoint produces `active` and `inactive` itself, both with the payload `{}` (an empty JSON
+object; draft-murillo-whep-02 leaves the payload TBD). A channel is the publication: `active` is sent
+as soon as a stream subscribed to it is opened (GET), since a viewer can only exist on an existing
+channel. When the channel is removed (`DELETE /api/channel/:channelId`, the idle reaper, or a removal
+seen through a shared channel store), `inactive` is sent to subscribed streams of that channel and
+then the streams are closed. `inactive` is never the first event on a connection, so subscribe to
+`active` together with `inactive`. A re-created channel does not send `active` on old streams;
+players start a new WHEP session.
 
 With the option off, no `Link` header is added and the `/sse` routes reply `404`.
 

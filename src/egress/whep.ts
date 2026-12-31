@@ -20,6 +20,11 @@ export class WHEPEndpoint extends BaseAdapter {
         this.serverSentEvents?.closeAll();
         done();
       });
+      // draft-murillo-whep-02 sec. 4.6.1: tell subscribed players the
+      // publication ended before the viewers and their streams are torn down.
+      this.channelManager.onChannelGone((channelId) =>
+        this.serverSentEvents?.endChannel(channelId),
+      );
     }
 
     this.server.register(api, {
